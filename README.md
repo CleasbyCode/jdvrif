@@ -25,7 +25,7 @@ Unlike the common [***LSB***](https://ctf101.org/forensics/what-is-stegonagraphy
 | :---: | :---: | :---: |
 | *(no option)* | APP2/ICC Profile Segments | X-Twitter, Tumblr, Mastodon,<br>Pixelfed, PostImage, ImgBB,<br>ImgPile, Flickr |
 | ***-b*** | Framed EXIF / Photoshop / XMP Segments | ***Bluesky*** only |
-| ***-r*** | JPEG DCT Coefficients (***QIM***) | ***Reddit***, ***\*Mastodon*** and ***\*\*Bluesky***<br>*\*(output image ≤ 16 MiB and ≤ 8.3 megapixels)* |
+| ***-r*** | JPEG DCT Coefficients (***QIM***) | ***Reddit***, ***\*Mastodon*** and ***\*\*Bluesky***<br>*\*(output image ≤ 16 MiB and ≤ 8.3 megapixels)*<br>*\*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
 | ***-x*** | JPEG DCT Coefficients (***J-UNIWARD/STC***) | ***X-Twitter*** only |
 
 The two platform exceptions to the default segment storage method are ***Reddit*** and ***X-Twitter***. Both have their own conceal mode, and neither of those modes uses metadata segments at all: ***-r*** and ***-x*** carry the payload in the ***JPG*** image's DCT coefficients instead.
@@ -170,7 +170,7 @@ Requirements for the secret data file:
 > [!IMPORTANT]
 > For ***Bluesky*** recovery, download the **original uploaded image** using the link supplied by `create_bsky_post.py`. The script uploads the image byte for byte, preserving its embedded data on the account's Personal Data Server (PDS).
 >
-> Saving the image displayed by Bluesky downloads a processed CDN copy. **Appending `@jpg` to a CDN URL does not preserve the embedded data**: it selects JPEG output, which can still be recompressed and stripped of metadata.
+> Saving the image displayed by Bluesky downloads a processed CDN copy. 
 >
 > Use `--original-link-in-post` to include a clickable original-image download link in the post body, or `--original-link-in-alt` to include it in the image's alt text. See [Posting and downloading Bluesky images](#posting-and-downloading-bluesky-images).
 
