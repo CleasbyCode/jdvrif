@@ -621,11 +621,28 @@ def test_pinned_adapter_drops_the_dns_root_dot():
 
 
 def test_url_and_hostname_lengths_are_capped_before_use():
-    # The character check is exactly the old per-character rule.
+    # Forbidden URL characters: whitespace, C0/C1 controls, DEL, and BiDi
+    # override/embedding/isolate controls.
     every = "".join(map(chr, range(sys.maxunicode + 1)))
     found = set(URL_FORBIDDEN_CHARACTER_REGEX.findall(every))
-    _check_equal(found, {ch for ch in every if ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F})
-    for bad in ("https://example.com/a b", "https://example.com/\u3000", "https://example.com/\x7f"):
+    expected_forbidden = {
+        ch for ch in every
+        if ch.isspace()
+        or ord(ch) < 0x20
+        or 0x7F <= ord(ch) <= 0x9F
+        or ch in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+    }
+    _check_equal(found, expected_forbidden)
+    for bad in (
+        "https://example.com/a b",
+        "https://example.com/\u3000",
+        "https://example.com/\x7f",
+        "https://example.com/\x9b2J",
+        "https://example.com/\u200ea",
+        "https://example.com/\u200fa",
+        "https://example.com/\u202eabc",
+        "https://example.com/\u2066abc\u2069",
+    ):
         with _check_raises(ValueError, f"accepted {bad!r}", contains="Invalid URL"):
             _parse_url(bad)
 
@@ -2318,6 +2335,14 @@ def test_image_worker_limits_never_loosen_or_break_on_macos():
             apply_limits(FakeResource(dict(unlimited), refuse=refused), platform, requested)
 
 
+_IMAGE_WORKER_FUNCTIONS = (
+    "_validate_image_dimensions", "_preflight_webp_dimensions", "_preflight_png",
+    "_gif_image_count_exceeds", "_preflight_image",
+    "_inspect_image_decoded", "_read_image_batch", "_worker_error_text",
+    "_image_worker_main",
+)
+
+
 def test_image_worker_program_is_self_contained():
     """The worker runs only its own definitions, and they need nothing else."""
     import builtins
@@ -2649,7 +2674,8 @@ def test_image_worker_ignores_caller_directory_modules():
             )
 
         def from_caller_directory(*args, **kwargs):
-            return original_run(*args, cwd=directory, **kwargs)
+            kwargs["cwd"] = directory
+            return original_run(*args, **kwargs)
 
         with _patched_attr(subprocess, "run", from_caller_directory):
             _check_equal(inspect_image(buf.getvalue(), "image.png"), {
@@ -2944,7 +2970,7 @@ def test_title_text_is_capped():
 def test_charset_label_with_a_nul_is_skipped():
     """codecs.lookup raises ValueError, not LookupError, on an embedded NUL."""
     _check(_html_charset_codec("utf-8\x00") is None, "a NUL label named a codec")
-    _check(not _is_utf16_or_utf32_label("utf-16\x00"), "a NUL label counted as UTF-16")
+    _check(_non_wide_charset_codec("utf-16\x00") is None, "a NUL label counted as a non-wide charset")
     for head, content_type in (
         ('<meta charset="koi8-r\x00"><title>Té</title>'.encode(), None),
         ('<?xml encoding="koi8-r\x00"?><title>Té</title>'.encode(), None),
@@ -4388,6 +4414,189 @@ def test_existing_post_lookup():
         _existing_post("https://pds.example", "did:plc:me", "3kabc")
 
 
+def test_original_image_curl_commands_use_detected_formats():
+    import shlex
+    images = []
+    urls = []
+    for fmt in ("JPEG", "PNG", "WEBP", "GIF"):
+        buffer = io.BytesIO()
+        Image.new("RGB", (16, 16), "blue").save(buffer, format=fmt)
+        info = inspect_image(buffer.getvalue(), "misleading.jpg")
+        images.append({"image": {"mimeType": info["mimetype"]}})
+        urls.append("https://pds.example/xrpc/com.atproto.sync.getBlob?did=did:plc:test&cid=" + fmt)
+        post = {"text": "Test", "embed": {"$type": "app.bsky.embed.recordWithMedia", "media": {
+            "$type": "app.bsky.embed.images", "images": [images[-1]],
+        }}}
+        _append_original_links_to_post(post, [urls[-1]])
+        label = {"JPEG": "JPG", "PNG": "PNG", "WEBP": "Webp", "GIF": "GIF"}[fmt]
+        _check_equal(post["text"], f"Test\n\nUse the following link to download this {label} image: " + urls[-1])
+        facet = post["facets"][0]["index"]
+        _check_equal(post["text"].encode()[facet["byteStart"]:facet["byteEnd"]], urls[-1].encode())
+    post = {"embed": {"$type": "app.bsky.embed.recordWithMedia", "media": {
+        "$type": "app.bsky.embed.images", "images": images,
+    }}}
+    commands = _original_image_curl_commands(post, urls)
+    for command, url, extension in zip(commands, urls, ("jpg", "png", "webp", "gif")):
+        parts = shlex.split(command)
+        _check_equal(parts[:5], ["curl", "--fail", "--location", url, "--output"])
+        _check(re.fullmatch(r"image_[1-9][0-9]{7}\." + extension, parts[5]) is not None)
+    _check_equal(_original_image_curl_commands({"text": "No image"}, []), [])
+
+
+def test_original_image_download_links_after_publication():
+    did = "did:plc:me"
+    session = {"accessJwt": "access", "did": did, "didDoc": {
+        "id": did, "service": [{"type": "AtprotoPersonalDataServer",
+                                  "serviceEndpoint": "https://actual-pds.example"}],
+    }}
+    media = {"$type": "app.bsky.embed.images", "images": [
+        {"image": {"mimeType": "image/jpeg", "ref": {"$link": _raw_blob_cid(data)}}}
+        for data in (b"first", b"second")
+    ]}
+    args = argparse.Namespace(pds_url="https://gateway.example", handle="alice.test",
+                              password="secret", verbose=False, image=["a", "b"],
+                              embed_url=None, embed_ref="at://quote")
+    result = {"uri": "at://did:plc:me/app.bsky.feed.post/test", "cid": "post-cid"}
+    for embed in (media, {"$type": "app.bsky.embed.recordWithMedia", "media": media}):
+        with _patched_globals(
+            bsky_login_session=lambda *_a: session,
+            _build_post_record=lambda _a: {"text": "Test"},
+            _build_embed=lambda *_a: embed,
+            _publish_post=lambda *_a, **_k: result,
+        ), _patched_attr(sys, "stdout", io.StringIO()) as out, \
+                _patched_attr(sys, "stderr", io.StringIO()):
+            create_post(args)
+        output = out.getvalue()
+        _check(output.startswith(json.dumps(result, indent=2) + "\n\nImportant:"))
+        _check(output.endswith("\n\n"))
+        links = [line for line in output.splitlines() if line.startswith("https://")]
+        _check_equal(output.count("Alternative download option using curl:"), 2)
+        for link, data in zip(links, (b"first", b"second")):
+            parsed = urlparse(link)
+            _check_equal(parsed.netloc, "actual-pds.example")
+            _check_equal(parsed.path, "/xrpc/com.atproto.sync.getBlob")
+            _check_equal(parsed.query, f"did={did}&cid={_raw_blob_cid(data)}")
+    _check_equal(_original_image_urls(args.pds_url, session, {"text": "Test"}), [])
+    session["didDoc"]["service"][0]["serviceEndpoint"] = "https://user:secret@bad.example"
+    _check(_original_image_urls(args.pds_url, session, {"embed": media})[0].startswith(
+        "https://gateway.example/xrpc/"))
+    del session["didDoc"]
+    _check(_original_image_urls(args.pds_url, session, {"embed": media})[0].startswith(
+        "https://gateway.example/xrpc/"))
+
+
+def test_original_links_are_published_in_alt_only_when_requested():
+    import copy
+    session = {"accessJwt": "access", "did": "did:plc:me"}
+    media = {"$type": "app.bsky.embed.images", "images": [
+        {"alt": alt, "image": {"mimeType": "image/jpeg", "ref": {"$link": _raw_blob_cid(data)}}}
+        for alt, data in (("A description", b"one"), ("", b"two"))
+    ]}
+    args = argparse.Namespace(pds_url="https://pds.example", handle="alice.test",
+                              password="secret", verbose=False, image=["a", "b"],
+                              embed_url=None, embed_ref=None)
+    urls = _original_image_urls(args.pds_url, session, {"embed": media})
+    for enabled in (False, True):
+        args.original_link_in_alt = enabled
+        for quoted in (False, True):
+            embed = copy.deepcopy(media)
+            if quoted:
+                embed = {"$type": "app.bsky.embed.recordWithMedia", "media": embed}
+            published = []
+            with _patched_globals(
+                bsky_login_session=lambda *_a: session,
+                _build_post_record=lambda _a: {"text": "Test"},
+                _build_embed=lambda *_a: embed,
+                _publish_post=lambda _p, _t, _d, post, **_k: published.append(post) or {},
+            ), _patched_attr(sys, "stdout", io.StringIO()) as out, \
+                    _patched_attr(sys, "stderr", io.StringIO()):
+                create_post(args)
+            actual = published[0]["embed"]
+            if quoted:
+                actual = actual["media"]
+            for item, original, url in zip(actual["images"], media["images"], urls):
+                expected = original["alt"]
+                if enabled:
+                    expected += ("\n\n" if expected else "") + "Original image with embedded data:\n" + url
+                _check_equal(item["alt"], expected)
+                _check(url in out.getvalue())
+
+    # Exact boundary succeeds; one extra character fails without changing any alt.
+    post = {"embed": copy.deepcopy(media)}
+    suffix = "\n\nOriginal image with embedded data:\n" + urls[1]
+    post["embed"]["images"][1]["alt"] = "x" * (MAX_ALT_TEXT_CHARS - len(suffix))
+    exact = copy.deepcopy(post)
+    _append_original_links_to_alt(exact, urls)
+    _check_equal(len(exact["embed"]["images"][1]["alt"]), MAX_ALT_TEXT_CHARS)
+    post["embed"]["images"][1]["alt"] += "x"
+    before = copy.deepcopy(post)
+    with _check_raises(ValueError, "expected length rejection", contains="Image 2:"):
+        _append_original_links_to_alt(post, urls)
+    _check_equal(post, before)
+    args.image = None
+    with _check_raises(ValueError, "expected missing images rejection", contains="requires --image"):
+        _validate_image_args(args)
+
+
+def _test_image_embed(count, mimetype="image/jpeg"):
+    return {"$type": "app.bsky.embed.images", "images": [
+        {"image": {"mimeType": mimetype}} for _ in range(count)
+    ]}
+
+
+def test_original_links_in_post_have_correct_clickable_facets():
+    import copy
+    url = "https://pds.example/xrpc/com.atproto.sync.getBlob?did=did:plc:me&cid=" + _raw_blob_cid(b"image")
+    existing = make_facet({"start": 0, "end": 4},
+                          {"$type": "app.bsky.richtext.facet#tag", "tag": "tag"})
+    post = {"text": "#tag 🌅", "facets": [existing], "embed": _test_image_embed(1)}
+    _append_original_links_to_post(post, [url])
+    _check_equal(post["text"], "#tag 🌅\n\nUse the following link to download this JPG image: " + url)
+    _check_equal(post["facets"][0], existing)
+    facet = post["facets"][1]
+    _check_equal(post["text"].encode()[facet["index"]["byteStart"]:facet["index"]["byteEnd"]], url.encode())
+    _check_equal(facet["features"], [{"$type": "app.bsky.richtext.facet#link", "uri": url}])
+    for urls in (["https://a.test", "https://b.test"], [url]):
+        post = {"text": "", "embed": _test_image_embed(len(urls))}
+        _append_original_links_to_post(post, urls)
+        _check(not post["text"].startswith("\n"))
+        _check_equal(len(post["facets"]), len(urls))
+    for text in ("x" * 300, "🌅" * 750):
+        post = {"text": text, "embed": _test_image_embed(1)}
+        before = copy.deepcopy(post)
+        with _check_raises(ValueError, "expected oversized post rejection"):
+            _append_original_links_to_post(post, [url])
+        _check_equal(post, before)
+
+    session = {"accessJwt": "access", "did": "did:plc:me"}
+    args = argparse.Namespace(pds_url="https://pds.example", handle="alice.test",
+                              password="secret", verbose=False, image=["a"],
+                              embed_url=None, embed_ref=None, original_link_in_post=True)
+    for text, succeeds in (("Test", True), ("x" * 300, False)):
+        published = []
+        media = {"$type": "app.bsky.embed.images", "images": [
+            {"alt": "Description", "image": {"mimeType": "image/jpeg", "ref": {"$link": _raw_blob_cid(b"image")}}}
+        ]}
+        with _patched_globals(
+            bsky_login_session=lambda *_a: session,
+            _build_post_record=lambda _a: {"text": text},
+            _build_embed=lambda *_a: media,
+            _publish_post=lambda _p, _t, _d, post, **_k: published.append(post) or {},
+        ), _patched_attr(sys, "stdout", io.StringIO()), _patched_attr(sys, "stderr", io.StringIO()):
+            if succeeds:
+                create_post(args)
+            else:
+                with _check_raises(ValueError, "expected publication to stop"):
+                    create_post(args)
+        _check_equal(len(published), int(succeeds))
+        if succeeds:
+            _check(published[0]["text"].endswith(url))
+            _check_equal(published[0]["embed"]["images"][0]["alt"], "Description")
+    args.image = None
+    with _check_raises(ValueError, "expected missing images rejection", contains="requires --image"):
+        _validate_image_args(args)
+
+
 def test_create_post_always_revokes_its_session():
     revoked = []
     args = argparse.Namespace(pds_url="https://pds.example", handle="alice.test",
@@ -4848,7 +5057,7 @@ def test_post_assembly_stages_overlap():
         parse_facets=stage(["facet"]),
         get_reply_refs=stage({"root": "r", "parent": "p"}),
         get_embed_ref=stage({"$type": "app.bsky.embed.record"}),
-        upload_images=stage({"$type": "app.bsky.embed.images"}),
+        upload_images=stage({"$type": "app.bsky.embed.images", "images": []}),
         _publish_post=lambda _pds, _token, _did, post, verbose: published.append(post) or {},
     ), _patched_attr(sys, "stdout", io.StringIO()), _patched_attr(sys, "stderr", io.StringIO()):
         create_post(args)
@@ -4857,7 +5066,7 @@ def test_post_assembly_stages_overlap():
     _check_equal(post["embed"], {
         "$type": "app.bsky.embed.recordWithMedia",
         "record": {"$type": "app.bsky.embed.record"},
-        "media": {"$type": "app.bsky.embed.images"},
+        "media": {"$type": "app.bsky.embed.images", "images": []},
     })
 
     # With several stages failing, the record side's error is the one reported.
@@ -6371,6 +6580,1738 @@ def test_identifier_length_caps_are_the_hostname_cap():
         else:
             with _check_raises(ValueError, f"a {length}-character NSID authority passed"):
                 _validate_nsid(nsid)
+
+
+def test_read_image_file_passes_o_binary_when_available():
+    seen_flags: List[int] = []
+    real_open = os.open
+
+    def recording_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        seen_flags.append(flags)
+        return real_open(path, flags & ~0x8000, *args, **kwargs)
+
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / "dot.png"
+        Image.new("RGB", (2, 2)).save(target, format="PNG")
+        had_o_binary = hasattr(os, "O_BINARY")
+        original = getattr(os, "O_BINARY", None)
+        try:
+            os.O_BINARY = 0x8000  # type: ignore[attr-defined]
+            with _patched_attr(os, "open", recording_open):
+                _check_equal(_read_image_file(target), target.read_bytes())
+        finally:
+            if had_o_binary:
+                os.O_BINARY = original  # type: ignore[attr-defined]
+            else:
+                delattr(os, "O_BINARY")
+    _check(bool(seen_flags) and bool(seen_flags[0] & 0x8000), repr(seen_flags))
+
+
+def test_download_deadline_runner_thread_start_failure_does_not_leak():
+    events: List[str] = []
+
+    def boom_start(self: Any) -> None:
+        raise RuntimeError("can't start new thread")
+
+    # Direct runner: ownership stays with caller when no OS thread started.
+    with _patched_attr(threading.Thread, "start", boom_start), \
+            _check_raises(RuntimeError, "expected thread.start failure to propagate"):
+        _run_before_download_deadline(
+            lambda: "never", time.monotonic() + 10, "testing",
+            dispose_abandoned=lambda _v: events.append("dispose"),
+            on_abandon=lambda: events.append("abandon"),
+        )
+    _check_equal(events, [])
+
+    # _open_api_response closes its Session when thread.start fails.
+    closed_sessions: List[bool] = []
+
+    class TrackingSession:
+        headers: Dict[str, str] = {}
+        trust_env = True
+
+        def close(self) -> None:
+            closed_sessions.append(True)
+
+    with _patched_attr(threading.Thread, "start", boom_start), \
+            _patched_globals(_NoRedirectSession=TrackingSession), \
+            _check_raises(RuntimeError, "expected API thread.start failure"):
+        with _open_api_response("GET", "https://pds.example/xrpc/test", timeout=5, operation="test"):
+            pass
+    _check_equal(closed_sessions, [True])
+
+    # _open_pinned_response closes its Session and releases its SSLContext.
+    closed_sessions.clear()
+    released_adapters: List[bool] = []
+
+    class TrackingPinnedSession(TrackingSession):
+        def mount(self, *_args: Any) -> None:
+            pass
+
+    class TrackingAdapter:
+        def __init__(self, _hostname: str) -> None:
+            pass
+
+        def release(self) -> None:
+            released_adapters.append(True)
+
+    with _patched_attr(threading.Thread, "start", boom_start), \
+            _patched_globals(
+                _public_url_addresses=lambda url: (urlparse(url), ["93.184.216.34"]),
+                _NoRedirectSession=TrackingPinnedSession,
+                _PinnedHTTPSAdapter=TrackingAdapter,
+            ), \
+            _check_raises(RuntimeError, "expected pinned thread.start failure"):
+        with _network_deadline(10, subject="External download"):
+            with _open_pinned_response("https://example.com/", timeout=10):
+                pass
+    _check_equal(closed_sessions, [True])
+    _check_equal(released_adapters, [True])
+
+
+def test_html_charset_whatwg_aliases_guessed_replace_and_meta_boundary():
+    # WHATWG aliases: iso-8859-1 -> windows-1252, shift_jis -> cp932, gb2312 -> gb18030.
+    latin1_quotes = b'<html><head><meta charset="iso-8859-1"><title>\x93Hello\x94</title></head></html>'
+    _check_equal(_card_metadata(_decode_html_head(latin1_quotes, "text/html"))[1], "\u201cHello\u201d")
+
+    sjis_cp932 = b'<html><head><meta charset="shift_jis"><title>\x87\x40\x82\xa0</title></head></html>'
+    _check_equal(_card_metadata(_decode_html_head(sjis_cp932, "text/html"))[1], "\u2460\u3042")
+
+    gb_ext = b'<html><head><meta charset="gb2312"><title>\x81\x40\xb1\xb1\xbe\xa9</title></head></html>'
+    _check_equal(_card_metadata(_decode_html_head(gb_ext, "text/html"))[1], "\u4e02\u5317\u4eac")
+
+    # Guessed charsets (both XML declaration and statistical detector) fall back
+    # to replacement + _mostly_decodes on a stray invalid byte instead of
+    # degrading to windows-1252 mojibake.
+    xml_jp = (
+        b'<?xml version="1.0" encoding="shift_jis"?>'
+        + "<head><title>日本語テスト</title>".encode("cp932")
+        + b"<!-- \xff --></head>"
+    )
+    _check_equal(_card_metadata(_decode_html_head(xml_jp, "text/html"))[1], "日本語テスト")
+
+    big_jp = (
+        "<html><head><title>日本語テスト</title>".encode("cp932")
+        + ("<!-- " + "日本語テスト" * 500 + " -->").encode("cp932") * 12
+        + b"<!-- \xff --></head>"
+    )
+    _check(len(big_jp) > HTML_CHARSET_SNIFF_BYTES, "test head must exceed sniff prefix")
+    _check_equal(_card_metadata(_decode_html_head(big_jp, "text/html"))[1], "日本語テスト")
+
+    # META_CONTENT_CHARSET_REGEX honours parameter boundaries.
+    _check_equal(
+        _meta_charset(b'<meta http-equiv="Content-Type" content="text/html; x-charset=latin1; charset=utf-8">'),
+        "utf-8",
+    )
+    _check_equal(
+        _meta_charset(b'<meta http-equiv="Content-Type" content="text/html; notcharset=latin1">'),
+        None,
+    )
+
+
+def test_create_post_skips_logout_on_keyboard_interrupt():
+    revoked: List[tuple[str, str]] = []
+    args = argparse.Namespace(
+        pds_url="https://pds.example", handle="alice.test", password="secret",
+        verbose=False, image=None, embed_url=None, embed_ref=None,
+    )
+
+    def interrupted_build(_args: Any) -> Dict[str, Any]:
+        raise KeyboardInterrupt()
+
+    with _patched_globals(
+        bsky_login_session=lambda *_a: {
+            "accessJwt": "access", "refreshJwt": "refresh", "did": "did:plc:me",
+        },
+        _build_post_record=interrupted_build,
+        bsky_logout_session=lambda pds, token: revoked.append((pds, token)),
+    ), _check_raises(KeyboardInterrupt, "expected KeyboardInterrupt to propagate"):
+        create_post(args)
+    _check_equal(revoked, [])
+
+
+def test_invisible_marks_do_not_bypass_at_or_slash_prefixes():
+    for prefix in ("@\u200e", "@\ufeff", "@\u200f"):
+        _check_equal(parse_mentions(prefix + "@alice.bsky.social"), [])
+    for prefix in ("/\u200e", "/\ufeff", "/\u200f"):
+        _check_equal(parse_urls(prefix + "https://example.com"), [])
+    _check_equal(
+        _facet_texts("(\u200e@alice.bsky.social", parse_mentions("(\u200e@alice.bsky.social")),
+        ["@alice.bsky.social"],
+    )
+    _check_equal(
+        _facet_texts("hi \u200ehttps://example.com", parse_urls("hi \u200ehttps://example.com")),
+        ["https://example.com"],
+    )
+
+
+def test_image_worker_body_does_not_depend_on_inspect_getsource():
+    import inspect as _inspect
+
+    def forbidden_getsource(*_args: Any, **_kwargs: Any) -> str:
+        raise OSError("source code not available")
+
+    with _patched_attr(_inspect, "getsource", forbidden_getsource):
+        body = _image_worker_body()
+        compile(_image_worker_program(), "<image worker>", "exec")
+        for name in _IMAGE_WORKER_FUNCTIONS:
+            _check(f"def {name}(" in body, f"{name} missing from worker body")
+        png = io.BytesIO()
+        Image.new("RGB", (3, 4)).save(png, format="PNG")
+        info = inspect_image(png.getvalue(), "in_memory.png")
+        _check_equal(info, {"width": 3, "height": 4, "mimetype": "image/png"})
+
+
+def test_login_session_accepts_null_refresh_jwt():
+    body = {"accessJwt": "eyJh.eyJz.c2ln", "did": "did:plc:abc123", "refreshJwt": None}
+    with _patched_api_session(_FakeJsonResponse(200, body)):
+        session = bsky_login_session("https://pds.example", "alice", "secret")
+    _check_equal(session, body)
+
+    revoked: List[Any] = []
+    args = argparse.Namespace(
+        pds_url="https://pds.example", handle="alice.test", password="secret",
+        verbose=False, image=None, embed_url=None, embed_ref=None,
+    )
+    with _patched_globals(
+        bsky_login_session=lambda *_a: dict(body),
+        _build_post_record=lambda _args: {"$type": "app.bsky.feed.post", "text": "t"},
+        _build_embed=lambda *_a: None,
+        _publish_post=lambda *_a, **_k: {"uri": "at://ok"},
+        bsky_logout_session=lambda *a: revoked.append(a),
+    ), _patched_attr(sys, "stdout", io.StringIO()), _patched_attr(sys, "stderr", io.StringIO()):
+        create_post(args)
+    _check_equal(revoked, [])
+
+
+def test_whitespace_service_env_and_blank_text_with_embed():
+    seen: Dict[str, Any] = {}
+    environment = dict(
+        os.environ,
+        ATP_AUTH_HANDLE="alice.test",
+        ATP_AUTH_PASSWORD="secret",
+        ATP_PDS_HOST="   ",
+        ATP_RECORD_SERVICE_HOST="\t\n",
+    )
+    with _patched_attr(os, "environ", environment), _patched_attr(
+        sys, "argv", ["create_bsky_post.py", "   ", "--embed-url", "https://example.com/"]
+    ), _patched_globals(
+        create_post=lambda args: seen.update(
+            pds=args.pds_url, record_service=args.record_service_url, text=args.text
+        )
+    ):
+        main()
+    _check_equal(seen, {
+        "pds": DEFAULT_PDS_URL,
+        "record_service": DEFAULT_RECORD_SERVICE_URL,
+        "text": "",
+    })
+
+
+def test_new_tid_rejects_out_of_range_system_clock():
+    for bad_ns in (-1_000_000, (1 << 53) * 1_000):
+        with _patched_attr(time, "time_ns", lambda v=bad_ns: v), \
+                _check_raises(ValueError, f"expected clock {bad_ns} to fail", contains="TID range"):
+            _new_tid()
+    for edge_ns, expected_first in ((0, "2"), (((1 << 53) - 1) * 1_000, "b")):
+        with _patched_attr(time, "time_ns", lambda v=edge_ns: v):
+            tid = _new_tid()
+        _check_equal(len(tid), 13)
+        _check_equal(tid[0], expected_first)
+
+
+def test_parse_uri_bsky_app_query_semicolon_and_whitespace():
+    expected = {"repo": "alice.bsky.social", "collection": "app.bsky.feed.post", "rkey": "3abc"}
+    for uri in (
+        "https://bsky.app/profile/alice.bsky.social/post/3abc?a=1;b=2",
+        "https://bsky.app/profile/alice.bsky.social/post/3abc#a;b",
+    ):
+        _check_equal(parse_uri(uri), expected)
+    for bad in (
+        "https://bsky.app/profile/alice.bsky.social/post/3abc;a=1?b=2",
+        "https://bsky.app/profile/alice.bsky.social/post/3abc?x=1 2",
+        "at://did:plc:abc/app.bsky.feed.post/3 abc",
+    ):
+        with _check_raises(ValueError, f"expected {bad!r} to fail"):
+            parse_uri(bad)
+
+
+def test_deadline_worker_pool_reuses_threads_and_detaches_abandoned():
+    created: List[str] = []
+    real_thread = threading.Thread
+
+    class CountingThread(real_thread):
+        def start(self) -> None:
+            created.append(self.name)
+            super().start()
+
+    pool = _ApiSessionPool()
+    token = _API_SESSION_POOL.set(pool)
+    try:
+        with _patched_attr(threading, "Thread", CountingThread):
+            for index in range(10):
+                _check_equal(
+                    _run_before_download_deadline(
+                        lambda i=index: i, time.monotonic() + 5, "testing"
+                    ),
+                    index,
+                )
+            _check_equal(len(created), 1)
+
+            # An abandoned worker is never returned to the pool.
+            release = threading.Event()
+            with _check_raises(DeadlineExceeded, "expected timeout"):
+                _run_before_download_deadline(
+                    lambda: release.wait(5), time.monotonic() + 0.05, "stalled"
+                )
+            _check_equal(
+                _run_before_download_deadline(
+                    lambda: "fresh", time.monotonic() + 5, "after-abandon"
+                ),
+                "fresh",
+            )
+            _check_equal(len(created), 2)
+            release.set()
+    finally:
+        _API_SESSION_POOL.reset(token)
+        pool.close()
+
+
+def test_read_response_body_enforces_deadline_between_chunks():
+    yielded = 0
+
+    class TrickleResponse:
+        headers: Dict[str, str] = {}
+
+        def iter_content(self, _chunk_size: int) -> Iterator[bytes]:
+            nonlocal yielded
+            for _ in range(50):
+                yielded += 1
+                time.sleep(0.03)
+                yield b"a"
+
+    with _network_deadline(0.05, subject="External download"), \
+            _check_raises(DeadlineExceeded, "expected trickle body to time out"):
+        _read_response_body(TrickleResponse(), 1024)
+    # Give the abandoned trickle thread a moment to notice the expired deadline
+    # and stop instead of draining all 50 chunks.
+    time.sleep(0.08)
+    _check(yielded < 10, f"abandoned reader drained {yielded} chunks past deadline")
+
+
+def test_link_card_reuses_head_prefix_meta_charset_without_second_scan():
+    title = "Zażółć gęślą jaźń"
+    page = (
+        b"<html><head><meta charset='windows-1250'><title>"
+        + title.encode("windows-1250")
+        + b"</title></head><body>ignored</body>"
+    )
+    response = _ChunkedHtmlResponse([page], len(page))
+
+    @contextmanager
+    def fake_open(_url: str, _timeout: float):
+        yield response
+
+    def forbidden_meta_charset(_prefix: bytes) -> Optional[str]:
+        raise AssertionError("_meta_charset ran a redundant second pass")
+
+    with _patched_globals(
+        _open_pinned_response=fake_open,
+        _meta_charset=forbidden_meta_charset,
+        _attach_external_thumb=lambda *_a, **_k: None,
+    ):
+        card = fetch_embed_url_card("https://pds.example", "token", "https://example.com/")
+    _check_equal(card["external"]["title"], title)
+
+    # A <meta charset> straddling HTML_CHARSET_SNIFF_BYTES is ignored just as
+    # _meta_charset(head[:HTML_CHARSET_SNIFF_BYTES]) ignores it.
+    pad = b"<!-- " + b"x" * (HTML_CHARSET_SNIFF_BYTES - 15) + b" -->"
+    straddling = pad + b'<meta charset="windows-1250"></head>'
+    hp = _HeadPrefix(MAX_EMBED_HEAD_BYTES)
+    hp.feed(straddling)
+    hp.result()
+    _check_equal(hp.meta_charset, _meta_charset(straddling[:HTML_CHARSET_SNIFF_BYTES]))
+
+
+def test_start_tag_match_end_fast_path_handles_long_quoted_values():
+    import html.parser as _html_parser
+
+    if not EXACT_START_TAG_SCAN:
+        return
+    installed = _html_parser.locatestarttagend_tolerant
+    for tag in (
+        '<a href="short">',
+        '<meta property="og:title" content="ok"/>',
+        '<a href="' + "x" * 700 + '">',
+        "<a href='" + "x" * 700 + "'>",
+        '<a href="foo>bar' + "z" * 700 + '" data-y="1">',
+        '<a href = "' + "x" * 700 + '" >',
+        '<a href="' + "x" * 700,
+    ):
+        expected = installed.match(tag, 0).end()
+        _check_equal((len(tag), _start_tag_match_end(tag, 0)), (len(tag), expected))
+
+
+def test_webp_anmf_and_png_ihdr_actl_preflight_skip_worker():
+    import zlib
+
+    def forbidden_worker(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("worker subprocess should not start for preflight failures")
+
+    # Animated WebP exceeding MAX_IMAGE_FRAMES via ANMF chunks.
+    anmf = b"ANMF" + struct.pack("<I", 16) + b"\x00" * 16
+    vp8x = b"VP8X" + struct.pack("<I", 10) + b"\x02\x00\x00\x00" + b"\x00\x00\x00" + b"\x00\x00\x00"
+    anim = b"ANIM" + struct.pack("<I", 6) + b"\x00" * 6
+    webp_payload = b"WEBP" + vp8x + anim + anmf * (MAX_IMAGE_FRAMES + 1)
+    webp_many = b"RIFF" + struct.pack("<I", len(webp_payload)) + webp_payload
+
+    def png_chunk(ctype: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + ctype
+            + data
+            + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+        )
+
+    big_ihdr = png_chunk(b"IHDR", struct.pack(">IIBBBBB", MAX_IMAGE_DIMENSION + 1, 10, 8, 2, 0, 0, 0))
+    iend = png_chunk(b"IEND", b"")
+    png_wide = b"\x89PNG\r\n\x1a\n" + big_ihdr + iend
+
+    small_ihdr = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    big_actl = png_chunk(b"acTL", struct.pack(">II", MAX_IMAGE_FRAMES + 1, 0))
+    apng_many = b"\x89PNG\r\n\x1a\n" + small_ihdr + big_actl + iend
+
+    with _patched_globals(_inspect_images_in_worker=forbidden_worker):
+        with _check_raises(ValueError, "expected WebP ANMF limit in preflight", contains="frame limit"):
+            inspect_image(webp_many, "many.webp")
+        with _check_raises(ValueError, "expected PNG IHDR limit in preflight", contains="exceed"):
+            inspect_image(png_wide, "wide.png")
+        with _check_raises(ValueError, "expected APNG acTL limit in preflight", contains="frame limit"):
+            inspect_image(apng_many, "many.png")
+
+    # Valid images pass preflighted_formats so the worker does not re-walk containers.
+    seen_kwargs: List[Dict[str, Any]] = []
+    real_worker = _inspect_images_in_worker
+
+    def recording_worker(imgs: List[bytes], **kwargs: Any) -> List[Dict[str, Any]]:
+        seen_kwargs.append(kwargs)
+        return real_worker(imgs, **kwargs)
+
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 5)).save(buf, format="PNG")
+    with _patched_globals(_inspect_images_in_worker=recording_worker):
+        info = inspect_image(buf.getvalue(), "ok.png")
+    _check_equal(info, {"width": 4, "height": 5, "mimetype": "image/png"})
+    _check_equal(seen_kwargs, [{"preflighted_formats": ["PNG"]}])
+
+
+def test_api_session_pool_evicts_expired_sessions_beneath_fresh_ones():
+    pool = _ApiSessionPool()
+    closed: List[int] = []
+
+    class FakeSession:
+        def __init__(self, ident: int) -> None:
+            self.ident = ident
+
+        def close(self) -> None:
+            closed.append(self.ident)
+
+    now = time.monotonic()
+    origin = "https://pds.example"
+    pool._idle[origin] = [
+        (now - API_SESSION_MAX_IDLE_SECONDS - 5.0, FakeSession(1)),
+        (now - API_SESSION_MAX_IDLE_SECONDS - 1.0, FakeSession(2)),
+        (now, FakeSession(3)),
+    ]
+    leased = pool.lease(origin)
+    _check_equal(leased.ident, 3)
+    _check_equal(closed, [1, 2])
+    _check(origin not in pool._idle, "empty origin bucket should be removed")
+    pool.close()
+
+
+def test_byte_offsets_fast_path_and_mostly_decodes_chunked():
+    _check_equal(_byte_offsets(""), [0])
+    _check_equal(_byte_offsets("hello"), [0, 1, 2, 3, 4, 5])
+    _check_equal(_byte_offsets("aé💩"), [0, 1, 3, 7])
+
+    _check(not _mostly_decodes("pure ascii " * 10000))
+    _check(_mostly_decodes("a" * 70000 + "é"))
+    _check(_mostly_decodes("a" * 70000 + "éé\ufffd"))
+    _check(not _mostly_decodes("a" * 70000 + "é\ufffd"))
+
+
+def test_image_worker_sets_rlimit_nofile_and_isolated_cwd():
+    import resource
+
+    # Verify RLIMIT_NOFILE is capped to at most 64 inside the worker.
+    probe = (
+        "import resource\n"
+        "print(json.dumps(resource.getrlimit(resource.RLIMIT_NOFILE)))\n"
+    )
+    import_paths = [str(Path(entry).resolve()) for entry in sys.path if entry]
+    completed = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", _image_worker_program(probe),
+         str(MAX_IMAGE_WORKER_MEMORY_BYTES), "60", "1000000", json.dumps(import_paths)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    _check_equal(completed.returncode, 0)
+    soft, hard = json.loads(completed.stdout)
+    _check(soft <= 64 and hard <= 64 and soft == hard, repr((soft, hard)))
+
+    # Verify _inspect_images_in_worker runs the child in an empty temp cwd, not caller's cwd.
+    seen_cwds: List[Any] = []
+    caller_cwd = str(Path.cwd().resolve())
+
+    def recording_run(_cmd: Any, **kwargs: Any) -> Any:
+        seen_cwds.append(kwargs.get("cwd"))
+        return type("Completed", (), {"returncode": 1})()
+
+    with _patched_attr(subprocess, "run", recording_run), \
+            _check_raises(ValueError, "expected failed worker"):
+        _inspect_images_in_worker([b"x"])
+    _check(seen_cwds and seen_cwds[0] is not None, repr(seen_cwds))
+    _check(str(Path(seen_cwds[0]).resolve()) != caller_cwd, repr(seen_cwds))
+
+
+def test_pooled_worker_interrupt_before_submit_and_timeout_subject():
+    # Interrupt between lease_worker() and submit(): worker is stopped and
+    # ownership remains with caller (on_abandon is not called).
+    pool = _ApiSessionPool()
+    token = _API_SESSION_POOL.set(pool)
+    try:
+        _check_equal(
+            _run_before_download_deadline(lambda: 1, time.monotonic() + 5, "warm"),
+            1,
+        )
+        events: List[str] = []
+        stopped: List[bool] = []
+        orig_submit = _DeadlineWorker.submit
+        orig_stop = _DeadlineWorker.stop
+
+        def interrupting_submit(self: Any, *_args: Any) -> None:
+            raise KeyboardInterrupt()
+
+        def tracking_stop(self: Any) -> None:
+            stopped.append(True)
+            orig_stop(self)
+
+        with _patched_attr(_DeadlineWorker, "submit", interrupting_submit), \
+                _patched_attr(_DeadlineWorker, "stop", tracking_stop), \
+                _check_raises(KeyboardInterrupt, "expected interrupt before submit"):
+            _run_before_download_deadline(
+                lambda: 2, time.monotonic() + 5, "interrupted",
+                dispose_abandoned=lambda _v: events.append("dispose"),
+                on_abandon=lambda: events.append("abandon"),
+            )
+        _check_equal(events, [])
+        _check_equal(stopped, [True])
+    finally:
+        _API_SESSION_POOL.reset(token)
+        pool.close()
+
+    # _read_response_body propagates the caller's timeout subject into the worker.
+    class SlowChunkResp:
+        headers: Dict[str, str] = {}
+
+        def iter_content(self, _n: int) -> Iterator[bytes]:
+            yield b"a"
+            time.sleep(0.06)
+            yield b"b"
+
+    with _network_deadline(0.03, subject="API request"):
+        with _check_raises(DeadlineExceeded, "expected API timeout", contains="API request"):
+            _read_response_body(SlowChunkResp(), 1024)
+
+
+def test_verbose_error_body_bounds_amplification():
+    import tracemalloc
+
+    # Large raw non-JSON body is truncated before UTF-8 decoding in _error_response_body.
+    huge_raw = _FakeRawResponse(502, b"\x00" * 2_000_000)
+    parsed = _error_response_body(huge_raw, keep_raw=True)
+    _check(isinstance(parsed, dict) and len(parsed["raw"]) <= MAX_VERBOSE_ERROR_BODY_CHARS + 1,
+           repr(len(parsed["raw"]) if isinstance(parsed, dict) else parsed))
+
+    # Streaming JSON serialization keeps peak memory bounded on an 8 MB control-byte payload.
+    big_list = ["\x00" * 1000] * 2000  # would expand to ~12 MB via json.dumps
+    tracemalloc.start()
+    try:
+        with _patched_attr(sys, "stderr", io.StringIO()) as stderr:
+            _print_verbose_error_body(big_list)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    printed = stderr.getvalue()
+    _check(printed.endswith("… (truncated)\n"), printed[-40:])
+    _check(len(printed) <= MAX_VERBOSE_ERROR_BODY_CHARS + 64, str(len(printed)))
+    _check(peak < 2 * 1024 * 1024, f"verbose error body peaked at {peak:,} bytes")
+
+
+def test_invalid_header_redaction_and_access_token_checks():
+    for bad_token in ("", "SECRET\r\nX-Evil: 1", "SECRET token"):
+        with _check_raises(ValueError, "upload_file accepted bad token", contains="Invalid access token") as _:
+            try:
+                upload_file("https://pds.example", bad_token, b"x", "image/png")
+            except ValueError as exc:
+                _check("SECRET" not in str(exc), str(exc))
+                raise
+        with _check_raises(ValueError, "_create_post_record accepted bad token", contains="Invalid access token"):
+            try:
+                _create_post_record(
+                    "https://pds.example", bad_token, "did:plc:me", {}, "3kabc", verbose=False
+                )
+            except ValueError as exc:
+                _check("SECRET" not in str(exc), str(exc))
+                raise
+
+    # main() never echoes InvalidHeader message (which quotes Authorization header).
+    def raising_invalid_header(_args: Any) -> None:
+        raise requests.exceptions.InvalidHeader("Invalid leading whitespace: Bearer SECRET_JWT")
+
+    env = dict(os.environ, ATP_AUTH_HANDLE="alice.test", ATP_AUTH_PASSWORD="secret")
+    for k in ("ATP_PDS_HOST", "ATP_RECORD_SERVICE_HOST"):
+        env.pop(k, None)
+    with _patched_attr(os, "environ", env), \
+            _patched_attr(sys, "argv", ["create_bsky_post.py", "hello"]), \
+            _patched_globals(create_post=raising_invalid_header):
+        try:
+            main()
+        except SystemExit as exc:
+            msg = str(exc)
+        else:
+            raise AssertionError("expected main() to exit on InvalidHeader")
+    _check("InvalidHeader" in msg and "SECRET_JWT" not in msg, msg)
+
+
+def test_html_parser_aborts_promptly_on_expired_deadline():
+    for payload in (b"<head>" + b"<a>" * 300_000 + b"</head>", b"<head>" + b"<" * 900_000):
+        # Expired deadline aborts _HeadPrefix and _card_metadata in milliseconds.
+        started = time.monotonic()
+        hp = _HeadPrefix(MAX_EMBED_HEAD_BYTES)
+        hp.set_deadline(started - 1.0)
+        with _check_raises(DeadlineExceeded, "expected _HeadPrefix to abort on expired deadline"):
+            hp.feed(payload)
+        _check(time.monotonic() - started < 0.2, "_HeadPrefix did not abort promptly")
+
+        started = time.monotonic()
+        with _check_raises(DeadlineExceeded, "expected _card_metadata to abort on expired deadline"):
+            _card_metadata(payload.decode("latin-1"), deadline=started - 1.0)
+        _check(time.monotonic() - started < 0.2, "_card_metadata did not abort promptly")
+
+
+def test_warn_if_old_pillow_warns_once():
+    _check(_pillow_version_is_current("13.0.0"))
+    _check(_pillow_version_is_current("14.2.1"))
+    _check(not _pillow_version_is_current("12.9.9"))
+    _check(not _pillow_version_is_current("11.1.0"))
+    _check(not _pillow_version_is_current(None))
+
+    with _patched_globals(
+        _WARNED_OLD_PILLOW=False,
+        _installed_pillow_version=lambda: "11.1.0",
+    ), _patched_attr(sys, "stderr", io.StringIO()) as stderr:
+        _warn_if_old_pillow()
+        _warn_if_old_pillow()  # warns only once
+    output = stderr.getvalue()
+    _check_equal(output.count("installed Pillow 11.1.0 is older than 13.0.0"), 1)
+
+
+def test_normalize_service_url_rejects_scoped_ipv6_zone_ids():
+    for bad in ("https://[fe80::1%25eth0]", "http://[::1%25lo]"):
+        with _check_raises(ValueError, f"expected {bad!r} to fail", contains="Invalid PDS URL host"):
+            normalize_service_url(bad, service_name="PDS", allow_insecure=True)
+
+
+def test_meta_charset_skips_unusable_labels_and_matches_quotes():
+    title = "Zażółć gęślą jaźń"
+    for bad_first in ("bogus", "zlib", "utf-7", "utf-16", "UTF-16LE", "utf-32"):
+        page = (
+            f'<head><meta charset="{bad_first}"><meta charset="windows-1250"><title>'.encode("ascii")
+            + title.encode("windows-1250")
+            + b"</title></head>"
+        )
+        _check_equal(_meta_charset(page), "windows-1250")
+        hp = _HeadPrefix(MAX_EMBED_HEAD_BYTES)
+        hp.feed(page)
+        hb = hp.result()
+        _check_equal(hp.meta_charset, "windows-1250")
+        card, _ = _parse_embed_metadata(
+            "https://example.com/", hb, "text/html", meta_charset=hp.meta_charset
+        )
+        _check_equal(card["title"], title)
+
+    # WHATWG quote rules in <meta http-equiv="Content-Type" content="...">.
+    _check_equal(
+        _meta_charset(b'<meta http-equiv="Content-Type" content=\'text/html; charset=" utf-8 "\'>'),
+        "utf-8",
+    )
+    _check_equal(
+        _meta_charset(b'<meta http-equiv="Content-Type" content="text/html; charset; charset=koi8-r">'),
+        "koi8-r",
+    )
+    for malformed in (
+        b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset='utf-8\">",
+        b"<meta http-equiv='Content-Type' content='text/html; charset=\"utf-8'>",
+        b'<meta http-equiv="Content-Type" content="text/html; charset=\'utf-8\\"">',
+    ):
+        _check_equal((malformed, _meta_charset(malformed)), (malformed, None))
+
+
+def test_url_facets_handle_bidi_isolates_marks_and_zwsp():
+    for text, expected in (
+        ("\u2066https://example.com/\u2069", ["https://example.com/"]),
+        ("(\u2066https://example.com/a_(b)\u2069).", ["https://example.com/a_(b)"]),
+        ("https://example.com/\u200f", ["https://example.com/"]),
+        ("https://example.com/\u200e.", ["https://example.com/"]),
+        ("https://example.com/\u200bword", ["https://example.com/"]),
+    ):
+        spans = parse_urls(text)
+        _check_equal((text, _facet_texts(text, spans)), (text, expected))
+        _check_equal((text, [s["url"] for s in spans]), (text, expected))
+
+    # BiDi controls inside a URL path remain forbidden, and handles inside a
+    # rejected URL-shaped run stay plain text.
+    for bad in ("https://example.com/\u200fa", "https://example.com/\u2066abc\u2069"):
+        _check_equal((bad, parse_urls(bad)), (bad, []))
+    with _patched_globals(_resolve_handle=lambda *_a: "did:plc:test"):
+        _check_equal(
+            parse_facets("https://pds.example", "https://example.com/\u200f@alice.bsky.social"),
+            [],
+        )
+
+
+def test_surrogate_utf8_rejected_before_network_and_without_echoing_secrets():
+    def forbidden_step(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("surrogate input reached image decoding or network login")
+
+    with tempfile.TemporaryDirectory() as directory:
+        img = Path(directory) / "ok.png"
+        Image.new("RGB", (2, 2)).save(img, format="PNG")
+        base_env = {"ATP_AUTH_HANDLE": "alice.test", "ATP_AUTH_PASSWORD": "secret"}
+        cases = (
+            (["bad\udc80text"], base_env, "Post text is not valid UTF-8"),
+            (["ok", "--image", str(img), "--alt-text", "alt\udc80"], base_env, "Alt text is not valid UTF-8"),
+            (["ok", "--handle", "alice\udc80.test"], base_env, "--handle is not valid UTF-8"),
+            (["ok", "--password", "TOPSECRET\udc80"], base_env, "--password is not valid UTF-8"),
+            (["ok"], {"ATP_AUTH_HANDLE": "alice\udc80.test", "ATP_AUTH_PASSWORD": "secret"}, "Handle is not valid UTF-8"),
+            (["ok"], {"ATP_AUTH_HANDLE": "alice.test", "ATP_AUTH_PASSWORD": "TOPSECRET\udc80"}, "Password is not valid UTF-8"),
+        )
+        for argv, creds, expected in cases:
+            env = dict(os.environ)
+            for k in ("ATP_PDS_HOST", "ATP_RECORD_SERVICE_HOST", "ATP_AUTH_HANDLE", "ATP_AUTH_PASSWORD"):
+                env.pop(k, None)
+            env.update(creds)
+            with _patched_attr(os, "environ", env), \
+                    _patched_attr(sys, "argv", ["create_bsky_post.py", *argv]), \
+                    _patched_attr(sys, "stderr", io.StringIO()), \
+                    _patched_globals(prepare_images=forbidden_step, bsky_login_session=forbidden_step):
+                try:
+                    main()
+                except SystemExit as exc:
+                    msg = str(exc)
+                else:
+                    raise AssertionError(f"accepted surrogate input: {argv!r}")
+            _check(expected in msg, msg)
+            _check("TOPSECRET" not in msg, msg)
+
+
+def test_pinned_response_host_header_omits_default_port_and_root_dot():
+    seen: List[tuple[str, str]] = []
+
+    class FakeResponse:
+        def close(self) -> None:
+            pass
+
+    class FakeSession:
+        def mount(self, *_args: Any) -> None:
+            pass
+
+        def get(self, url: str, **kwargs: Any) -> Any:
+            seen.append((url, kwargs["headers"]["Host"]))
+            return FakeResponse()
+
+        def close(self) -> None:
+            pass
+
+    for url, addresses, expected_url, expected_host in (
+        ("https://example.com:443/p", ["93.184.216.34"], "https://93.184.216.34:443/p", "example.com"),
+        ("http://example.com:80/p", ["93.184.216.34"], "http://93.184.216.34:80/p", "example.com"),
+        ("https://example.com./p", ["93.184.216.34"], "https://93.184.216.34/p", "example.com"),
+        (
+            "https://[2606:4700:4700::1111]:443/p",
+            ["2606:4700:4700::1111"],
+            "https://[2606:4700:4700::1111]:443/p",
+            "[2606:4700:4700::1111]",
+        ),
+    ):
+        seen.clear()
+        with _patched_globals(
+            _public_url_addresses=lambda u, a=addresses: (_parse_url(u), list(a)),
+            _new_session=FakeSession,
+        ):
+            with _open_pinned_response(url, timeout=5):
+                pass
+        _check_equal(seen, [(expected_url, expected_host)])
+
+
+def test_worker_import_paths_skip_broken_entries_and_unlinked_cwd():
+    elsewhere = str(Path(tempfile.gettempdir()).resolve())
+    real_resolve = Path.resolve
+
+    def flaky_resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
+        if str(self) == "/broken/pythonpath/entry":
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+        return real_resolve(self, *args, **kwargs)
+
+    with _patched_attr(sys, "path", ["", ".", "/broken/pythonpath/entry", elsewhere]), \
+            _patched_attr(Path, "resolve", flaky_resolve):
+        _check_equal(_worker_import_paths(), [elsewhere])
+
+    # When cwd itself cannot be resolved, relative entries are excluded safely.
+    with _patched_attr(sys, "path", ["", ".", "relative/sub", elsewhere]), \
+            _patched_attr(Path, "cwd", classmethod(lambda _cls: (_ for _ in ()).throw(FileNotFoundError()))):
+        _check_equal(_worker_import_paths(), [elsewhere])
+
+
+def test_deadline_runner_propagates_and_isolates_contextvars():
+    marker: ContextVar[str] = ContextVar("marker", default="default")
+    pool = _ApiSessionPool()
+    pool_token = _API_SESSION_POOL.set(pool)
+    try:
+        tok = marker.set("outer-1")
+        try:
+            def mutate_and_read() -> str:
+                before = marker.get()
+                marker.set("leaked")
+                return before
+
+            # First call spawns a pooled worker; second reuses that same worker.
+            _check_equal(_run_before_download_deadline(mutate_and_read, time.monotonic() + 5, "t1"), "outer-1")
+            _check_equal(_run_before_download_deadline(marker.get, time.monotonic() + 5, "t2"), "outer-1")
+        finally:
+            marker.reset(tok)
+    finally:
+        _API_SESSION_POOL.reset(pool_token)
+        pool.close()
+
+    # Non-pooled path propagates context too.
+    tok = marker.set("unpooled")
+    try:
+        _check_equal(_run_before_download_deadline(marker.get, time.monotonic() + 5, "t3"), "unpooled")
+    finally:
+        marker.reset(tok)
+
+
+def test_card_title_ignores_leading_whitespace_chunks():
+    parser = _CardMetadataParser(CARD_META_KEYS)
+    parser.feed("<head><title>")
+    for _ in range(1000):
+        parser.handle_data("   \t\n")
+    _check_equal(parser._title, [])
+    parser.handle_data("  Real title")
+    parser.feed("</title>")
+    _check_equal(parser._title, ["Real title"])
+    _check_equal(parser.title(), "Real title")
+
+
+def test_create_post_coalesces_duplicate_handle_and_record_lookups():
+    handle_calls: List[tuple[str, str]] = []
+    record_calls: List[tuple[str, Dict[str, str]]] = []
+    call_lock = threading.Lock()
+    post_uri = "at://did:plc:alice/app.bsky.feed.post/3kabc"
+
+    def fake_resolve(pds_url: str, handle: str) -> Optional[str]:
+        with call_lock:
+            handle_calls.append((pds_url, handle))
+        time.sleep(0.02)
+        return {"alice.bsky.social": "did:plc:alice"}.get(handle)
+
+    def fake_fetch_record(service_url: str, requested: Dict[str, str]) -> Dict[str, Any]:
+        with call_lock:
+            record_calls.append((service_url, requested))
+        time.sleep(0.02)
+        return {
+            "uri": post_uri,
+            "cid": _TEST_CID,
+            "value": {
+                "$type": "app.bsky.feed.post",
+                "text": "hello",
+                "createdAt": "2026-01-01T00:00:00Z",
+            },
+        }
+
+    args = argparse.Namespace(
+        pds_url="https://pds.example",
+        record_service_url="https://records.example",
+        handle="me.test",
+        password="secret",
+        verbose=False,
+        text="cc @alice.bsky.social and @ALICE.bsky.social",
+        lang=None,
+        reply_to="https://bsky.app/profile/Alice.bsky.social/post/3kabc",
+        embed_ref="https://bsky.app/profile/alice.bsky.social/post/3kabc",
+        embed_url=None,
+        image=None,
+        prepared_images=None,
+    )
+    published: List[Dict[str, Any]] = []
+    with _patched_globals(
+        bsky_login_session=lambda *_a: {"accessJwt": "tok", "refreshJwt": "ref", "did": "did:plc:me"},
+        bsky_logout_session=lambda *_a: None,
+        _resolve_handle=fake_resolve,
+        _fetch_record_uncached=fake_fetch_record,
+        _publish_post=lambda _pds, _tok, _did, post, verbose: published.append(post) or {},
+    ), _patched_attr(sys, "stdout", io.StringIO()), _patched_attr(sys, "stderr", io.StringIO()):
+        create_post(args)
+
+    _check_equal(handle_calls, [("https://pds.example", "alice.bsky.social")])
+    _check_equal(
+        record_calls,
+        [(
+            "https://records.example",
+            {"repo": "did:plc:alice", "collection": "app.bsky.feed.post", "rkey": "3kabc"},
+        )],
+    )
+    _check_equal(len(published), 1)
+    _check_equal(len(published[0]["facets"]), 2)
+    _check_equal(published[0]["reply"]["parent"]["uri"], post_uri)
+    _check_equal(published[0]["embed"]["record"]["uri"], post_uri)
+
+    # Pooled record snapshots are deep-copied so caller mutation cannot leak,
+    # and a deadline-truncated None handle result is never cached for peers.
+    pool = _ApiSessionPool()
+    pool_tok = _API_SESSION_POOL.set(pool)
+    try:
+        with _patched_globals(_fetch_record_uncached=fake_fetch_record):
+            first = get_record("https://records.example", post_uri)
+            first["value"]["text"] = "mutated"
+            second = get_record("https://records.example", post_uri)
+            _check_equal(second["value"]["text"], "hello")
+
+        def deadline_aware_resolve(_pds: str, _handle: str) -> Optional[str]:
+            dl = _DOWNLOAD_DEADLINE.get()
+            if dl is not None and time.monotonic() >= dl:
+                return None
+            return "did:plc:fresh"
+
+        with _patched_globals(_resolve_handle=deadline_aware_resolve):
+            expired_tok = _DOWNLOAD_DEADLINE.set(time.monotonic() - 1.0)
+            try:
+                _check_equal(_resolve_handle_pooled("https://pds.example", "bob.test"), None)
+            finally:
+                _DOWNLOAD_DEADLINE.reset(expired_tok)
+            _check_equal(_resolve_handle_pooled("https://pds.example", "bob.test"), "did:plc:fresh")
+    finally:
+        _API_SESSION_POOL.reset(pool_tok)
+        pool.close()
+
+
+def test_worker_streaming_handles_batches_early_errors_and_releases_prepared_images():
+    def make_png(width: int, height: int, *, compress_level: int = 6) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (width, height), (12, 34, 56)).save(
+            buf, format="PNG", compress_level=compress_level
+        )
+        return buf.getvalue()
+
+    def make_jpeg(width: int, height: int) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (width, height), (90, 80, 70)).save(buf, format="JPEG")
+        return buf.getvalue()
+
+    batch = [make_png(4, 3), make_jpeg(7, 5), make_png(2, 9)]
+    _check_equal(
+        inspect_images([(batch[0], "a.png"), (batch[1], "b.jpg"), (batch[2], "c.png")]),
+        [
+            {"width": 4, "height": 3, "mimetype": "image/png"},
+            {"width": 7, "height": 5, "mimetype": "image/jpeg"},
+            {"width": 2, "height": 9, "mimetype": "image/png"},
+        ],
+    )
+
+    # Corrupt first JPEG followed by a >256 KiB valid PNG exceeding OS pipe
+    # buffers: the worker exits early on image #1 without hanging the feeder.
+    corrupt_jpeg = (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        b"\xff\xc0\x00\x0b\x08\x00\x04\x00\x04\x01\x01\x11\x00"
+        b"\xff\xda\x00\x08\x01\x01\x00\x00?\x00truncated"
+    )
+    large_png = make_png(320, 320, compress_level=0)
+    _check(len(large_png) > 256 * 1024, f"expected >256 KiB payload, got {len(large_png)}")
+    with _check_raises(ValueError, "corrupt first streamed image was accepted", contains="bad.jpg"):
+        inspect_images([(corrupt_jpeg, "bad.jpg"), (large_png, "big.png")])
+
+    # CLI main() releases args.prepared_images once upload_images captures it,
+    # whereas direct programmatic create_post(args) keeps caller-owned args intact.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        img_path = Path(tmpdir) / "tiny.png"
+        img_path.write_bytes(batch[0])
+        seen_args: List[argparse.Namespace] = []
+        state_at_publish: List[Any] = []
+        real_create_post = create_post
+
+        def spy_create_post(ns: argparse.Namespace) -> None:
+            seen_args.append(ns)
+            real_create_post(ns)
+
+        with _patched_globals(
+            create_post=spy_create_post,
+            bsky_login_session=lambda *_a: {"accessJwt": "tok", "refreshJwt": "ref", "did": "did:plc:me"},
+            bsky_logout_session=lambda *_a: None,
+            upload_images=lambda _pds, _tok, prepared: {
+                "$type": "app.bsky.embed.images",
+                "images": [],
+                "count": len(prepared),
+            },
+            _publish_post=lambda _pds, _tok, _did, _post, verbose: (
+                state_at_publish.append(seen_args[-1].prepared_images) or {}
+            ),
+        ), _patched_attr(
+            sys, "argv", ["create_bsky_post.py", "--handle", "me.test", "--image", str(img_path), "hi"]
+        ), _patched_attr(
+            os, "environ", {**os.environ, "ATP_AUTH_PASSWORD": "secret"}
+        ), _patched_attr(sys, "stdout", io.StringIO()), _patched_attr(sys, "stderr", io.StringIO()):
+            main()
+        _check_equal(state_at_publish, [None])
+
+
+def test_simple_start_tag_fast_path_covers_unquoted_urls_and_matches_stdlib():
+    for tag, trailing in (
+        ("<link rel=canonical href=https://cdn.example.com/a/b?x=1&y=2>", 1),
+        ("<script src=/assets/app.js?v=1 defer>", 1),
+        ("<meta property=og:image content=https://cdn.example.com/img.jpg/>", 1),
+        ('<meta property="og:title" content="Hello"/>', 2),
+        ("<title/>", 1),
+        ("<br />", 1),
+    ):
+        fast = _SIMPLE_START_TAG.match(tag, 0)
+        _check(fast is not None, f"expected fast-path match for {tag!r}")
+        _check_equal(fast.end(), len(tag) - trailing)
+        if EXACT_START_TAG_SCAN:
+            _check_equal(
+                _start_tag_match_end(tag, 0),
+                html.parser.locatestarttagend_tolerant.match(tag, 0).end(),
+            )
+
+    if EXACT_START_TAG_SCAN:
+        for tricky in (
+            '<meta a=="1 >" b="2">',
+            "<div==/> rest",
+            "<meta a=b=c>",
+            "<meta / property=og:title content=hi>",
+        ):
+            _check_equal(
+                _start_tag_match_end(tricky, 0),
+                html.parser.locatestarttagend_tolerant.match(tricky, 0).end(),
+            )
+
+
+def test_worker_import_paths_cache_and_zero_dict_meta_scanning():
+    first = _worker_import_paths()
+    second = _worker_import_paths()
+    _check_equal(first, second)
+    _check(first is not second, "cached import paths must return a defensive copy")
+    first.append("/mutated-by-caller")
+    _check_equal(_worker_import_paths(), second)
+
+    with tempfile.TemporaryDirectory() as extra_dir:
+        resolved_extra = str(Path(extra_dir).resolve())
+        with _patched_attr(sys, "path", [extra_dir, *sys.path]):
+            updated = _worker_import_paths()
+        _check(resolved_extra in updated, f"expected {resolved_extra!r} in {updated!r}")
+
+    # Duplicate attributes on <meta> obey HTML's first-attribute-wins rule.
+    _check_equal(
+        _extract_meta_charset([("charset", "utf-8"), ("charset", "windows-1252")]),
+        "utf-8",
+    )
+    _check_equal(
+        _extract_meta_charset([
+            ("http-equiv", "Content-Type"),
+            ("http-equiv", "refresh"),
+            ("content", "text/html; charset=iso-8859-1"),
+            ("content", "text/html; charset=utf-8"),
+        ]),
+        "iso-8859-1",
+    )
+    dup_head = (
+        '<meta data-x="1" property="og:title" property="og:description" '
+        'content="First title" content="Ignored second">'
+    )
+    meta, _ = _card_metadata(dup_head)
+    _check_equal(meta["og:title"], "First title")
+    _check_equal(meta["og:description"], "")
+
+
+def test_pooled_get_record_handles_deep_nesting_without_recursion_error():
+    post_uri = "at://did:plc:alice/app.bsky.feed.post/3kdeep"
+    deep: Any = ["leaf"]
+    for _ in range(600):
+        deep = {"a": [deep]}
+
+    def fetch_deep(_svc: str, _req: Dict[str, str]) -> Dict[str, Any]:
+        return {
+            "uri": post_uri,
+            "cid": _TEST_CID,
+            "value": {
+                "$type": "app.bsky.feed.post",
+                "text": "deep",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "extra": deep,
+            },
+        }
+
+    pool = _ApiSessionPool()
+    tok = _API_SESSION_POOL.set(pool)
+    try:
+        with _patched_globals(_fetch_record_uncached=fetch_deep):
+            first = get_record("https://records.example", post_uri)
+            second = get_record("https://records.example", post_uri)
+            cursor = first["value"]["extra"]
+            for _ in range(600):
+                cursor = cursor["a"][0]
+            cursor[0] = "mutated"
+
+            cursor2 = second["value"]["extra"]
+            for _ in range(600):
+                cursor2 = cursor2["a"][0]
+            _check_equal(cursor2, ["leaf"])
+    finally:
+        _API_SESSION_POOL.reset(tok)
+        pool.close()
+
+
+def test_programmatic_entrypoints_enforce_url_and_https_invariants():
+    for bad_embed_url in (
+        "javascript:alert(1)",
+        "https://user:s3cr3t@example.com/article",
+        "https://evil.example\\@good.example/",
+    ):
+        with _check_raises(ValueError, f"accepted {bad_embed_url!r}"):
+            fetch_embed_url_card("https://pds.example", "token", bad_embed_url)
+
+    for bad_service_url in (
+        "http://bsky.social",
+        "https://pds.example/subpath",
+        "https://pds.example?leak=1",
+        "https://user:s3cr3t@pds.example",
+    ):
+        with _check_raises(ValueError, f"accepted service URL {bad_service_url!r}"):
+            _api_url(bad_service_url, "com.atproto.server.createSession")
+        with _check_raises(ValueError, f"login accepted {bad_service_url!r}"):
+            bsky_login_session(bad_service_url, "alice.test", "app-pass")
+
+    _check_equal(
+        _api_url("http://127.0.0.1:8080", "com.atproto.server.createSession"),
+        "http://127.0.0.1:8080/xrpc/com.atproto.server.createSession",
+    )
+
+    insecure_ns = argparse.Namespace(
+        pds_url="http://127.0.0.1:8080",
+        record_service_url="https://records.example",
+        handle="alice.test",
+        password="secret",
+        verbose=False,
+        text="hello",
+        lang=None,
+        reply_to=None,
+        embed_ref=None,
+        embed_url=None,
+        image=None,
+        prepared_images=None,
+    )
+    with _check_raises(ValueError, "create_post allowed HTTP without allow_insecure_pds", contains="non-HTTPS"):
+        create_post(insecure_ns)
+
+
+def test_ipv6_ietf_protocol_assignments_block_refused():
+    for non_public in (
+        "2001:1::1",
+        "2001:1::2",
+        "2001:1::3",
+        "2001:3::1",
+        "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff",
+    ):
+        _check(
+            not _is_public_unicast_address(ipaddress.ip_address(non_public)),
+            f"expected {non_public} in 2001::/23 to be refused",
+        )
+    _check(
+        _is_public_unicast_address(ipaddress.ip_address("2001:200::1")),
+        "2001:200::1 outside 2001::/23 should remain global",
+    )
+
+
+def test_parse_embed_metadata_respects_outer_download_deadline():
+    expired_tok = _DOWNLOAD_DEADLINE.set(time.monotonic() - 0.5)
+    try:
+        with _check_raises(DeadlineExceeded, "expected outer deadline to stop _parse_embed_metadata"):
+            _parse_embed_metadata("https://example.com/", b"<title>Hi</title>", "text/html")
+    finally:
+        _DOWNLOAD_DEADLINE.reset(expired_tok)
+
+
+def test_worker_streaming_handles_feeder_thread_start_failure_cleanly():
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2), (1, 2, 3)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    def cant_start_thread(_self: Any) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with _patched_attr(threading.Thread, "start", cant_start_thread):
+        with _check_raises(
+            ValueError,
+            "expected feeder thread start failure to convert to ValueError",
+            contains="Could not start bounded image validation",
+        ):
+            inspect_images([(png_bytes, "a.png")])
+
+        card: Dict[str, Any] = {"uri": "https://example.com/", "title": "T", "description": ""}
+        with _patched_globals(
+            _safe_download=lambda *_a, **_k: (png_bytes, "https://example.com/a.png", "image/png"),
+        ), _patched_attr(sys, "stderr", io.StringIO()) as stderr:
+            _attach_external_thumb(
+                card, "https://pds.example", "tok", "https://example.com/", "https://example.com/a.png"
+            )
+        _check("thumb" not in card, "failed worker startup must omit thumbnail gracefully")
+        _check("could not embed og:image" in stderr.getvalue())
+
+
+def test_invalid_at_uri_errors_bound_echoed_length_and_redact_secrets():
+    for long_uri in (
+        "at://did:plc:abc/" + "a" * 5000,
+        "at://did:plc:abc/" + "a" * 5000 + ".post/1",
+        "at://did:plc:abc/app.bsky.feed.post/" + "k" * 5000 + "!",
+    ):
+        with _check_raises(ValueError, f"accepted {long_uri[:40]!r}") as _:
+            parse_uri(long_uri)
+        err_text = str(_raised(ValueError, parse_uri, long_uri))
+        _check(len(err_text) <= MAX_ERROR_DETAIL_CHARS + 60, f"oversized error ({len(err_text)}): {err_text[:120]!r}")
+
+    for secret_uri in (
+        "at://user:s3cr3t_tok@did:plc:abc/app.bsky.feed.post/1",
+        "at://did:plc:abc/app.bsky.feed.post/1?token=s3cr3t_tok",
+        "at://did:plc:abc/app.bsky.feed.post/1#frag=s3cr3t_tok",
+    ):
+        err_text = str(_raised(ValueError, parse_uri, secret_uri))
+        _check("s3cr3t_tok" not in err_text, f"leaked secret in {err_text!r}")
+
+
+def test_bloat_and_dead_code_cleanups_preserve_invariants():
+    _check("_IMAGE_WORKER_FUNCTIONS" not in vars(bsky), "dead worker list still in production globals")
+
+    # IP-literal URLs validate directly without getaddrinfo, and literal
+    # IPv4-mapped IPv6 URLs are refused consistently with ::ffff:0:0/96.
+    def unexpected_dns(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("IP literal URL should not call getaddrinfo")
+
+    with _patched_attr(socket, "getaddrinfo", unexpected_dns):
+        _check_equal(_public_url_addresses("https://93.184.216.34/path")[1], ["93.184.216.34"])
+        with _check_raises(ValueError, "accepted literal ::ffff:8.8.8.8 URL", contains="non-public"):
+            _public_url_addresses("https://[::ffff:8.8.8.8]/path")
+
+    # Unpatched _open_pinned_response validates the hostname via _ascii_hostname
+    # once even across multiple address attempts.
+    ascii_calls: List[str] = []
+    real_ascii = _ascii_hostname
+
+    def counting_ascii(host: str) -> str:
+        ascii_calls.append(host)
+        return real_ascii(host)
+
+    class FakeResp:
+        def close(self) -> None:
+            pass
+
+    class FlakySession:
+        calls = 0
+
+        def mount(self, *_a: Any) -> None:
+            pass
+
+        def get(self, *_a: Any, **_k: Any) -> Any:
+            FlakySession.calls += 1
+            if FlakySession.calls < 3:
+                raise requests.ConnectionError("try next")
+            return FakeResp()
+
+        def close(self) -> None:
+            pass
+
+    def fake_dns(host: str, port: int, **_k: Any) -> Any:
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.35", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.36", port)),
+        ]
+
+    with _patched_globals(_ascii_hostname=counting_ascii, _new_session=FlakySession), \
+            _patched_attr(socket, "getaddrinfo", fake_dns):
+        with _open_pinned_response("https://example.com/", timeout=5):
+            pass
+    _check_equal(ascii_calls, ["example.com"])
+
+    for wide in ("utf-16", "utf16", "u16", "utf-32", "utf-32le", "utf-8\x00", "zlib"):
+        _check(_non_wide_charset_codec(wide) is None, f"accepted {wide!r}")
+    cp1252 = _non_wide_charset_codec("iso-8859-1")
+    _check(cp1252 is not None and cp1252.name == "cp1252", repr(cp1252))
+
+
+def test_second_pass_correctness_fixes():
+    # C1: _append_original_links_to_post rejects >300-grapheme posts even when
+    # the caption contains Unicode, without overcounting multi-codepoint emoji.
+    long_url_1 = (
+        "https://morel.us-east.host.bsky.network/xrpc/com.atproto.sync.getBlob"
+        "?did=did:plc:abcdefghijklmnopqrstuvwx&cid=" + _raw_blob_cid(b"1")
+    )
+    long_url_2 = (
+        "https://morel.us-east.host.bsky.network/xrpc/com.atproto.sync.getBlob"
+        "?did=did:plc:abcdefghijklmnopqrstuvwx&cid=" + _raw_blob_cid(b"2")
+    )
+    for bad_unicode_post in (
+        {"text": "Café", "facets": []},
+        {"text": "#tag 🌅", "facets": []},
+    ):
+        bad_unicode_post["embed"] = _test_image_embed(2)
+        with _check_raises(ValueError, "accepted >300-grapheme Unicode post", contains="300-character"):
+            _append_original_links_to_post(bad_unicode_post, [long_url_1, long_url_2])
+    with _check_raises(ValueError, "accepted >300-grapheme accented caption", contains="300-character"):
+        _append_original_links_to_post({"text": "Café " + "a" * 120, "embed": _test_image_embed(1)}, [long_url_1])
+    _check_equal(_min_grapheme_count("\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466"), 1)
+    _check_equal(_min_grapheme_count("\U0001f1fa\U0001f1f8"), 1)
+    _check_equal(_min_grapheme_count(" \U0001f3fb"), 1)
+    _check_equal(_min_grapheme_count("\u0600123"), 3)
+
+    # C3: Non-ASCII Po sentence punctuation (ellipsis, CJK/fullwidth/Arabic/Devanagari)
+    # is stripped from the end of prose links while internal Po stays intact.
+    for text, expected in (
+        ("Read https://example.com/article…", "https://example.com/article"),
+        ("見る https://example.com/article。", "https://example.com/article"),
+        ("見る https://example.com/article、次", "https://example.com/article、次"),
+        ("見る https://example.com/article、", "https://example.com/article"),
+        ("見る https://example.com/article！", "https://example.com/article"),
+        ("見る https://example.com/article？", "https://example.com/article"),
+        ("https://ja.wikipedia.org/wiki/A・B。", "https://ja.wikipedia.org/wiki/A・B"),
+        ("اقرأ https://example.com/x؟", "https://example.com/x"),
+        ("देखें https://example.com/x।", "https://example.com/x"),
+    ):
+        _check_equal([u["url"] for u in parse_urls(text)], [expected])
+
+    # C4: Programmatic create_post(args) with args.image and no prepared_images
+    # validates images before login and cleans up prepared_images afterward.
+    login_attempts: List[bool] = []
+    missing_ns = argparse.Namespace(
+        pds_url="https://pds.example",
+        record_service_url="https://records.example",
+        handle="alice.test",
+        password="secret",
+        verbose=False,
+        text="hi",
+        lang=None,
+        reply_to=None,
+        embed_ref=None,
+        embed_url=None,
+        image=["/definitely/nonexistent/image.png"],
+    )
+    with _patched_globals(
+        bsky_login_session=lambda *_a: login_attempts.append(True),
+    ), _check_raises(ValueError, "missing image did not fail before login"):
+        create_post(missing_ns)
+    _check_equal(login_attempts, [])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        valid_img = Path(tmpdir) / "ok.png"
+        Image.new("RGB", (3, 2), (1, 2, 3)).save(valid_img, format="PNG")
+        prog_ns = argparse.Namespace(
+            pds_url="https://pds.example",
+            record_service_url="https://records.example",
+            handle="alice.test",
+            password="secret",
+            verbose=False,
+            text="hi",
+            lang=None,
+            reply_to=None,
+            embed_ref=None,
+            embed_url=None,
+            image=[str(valid_img)],
+        )
+        uploaded_counts: List[int] = []
+        with _patched_globals(
+            bsky_login_session=lambda *_a: {"accessJwt": "tok", "refreshJwt": "ref", "did": "did:plc:me"},
+            bsky_logout_session=lambda *_a: None,
+            upload_images=lambda _pds, _tok, prep: uploaded_counts.append(len(prep)) or {
+                "$type": "app.bsky.embed.images",
+                "images": [],
+            },
+            _publish_post=lambda *_a, **_k: {"uri": "at://did:plc:me/app.bsky.feed.post/1", "cid": _TEST_CID},
+        ), _patched_attr(sys, "stdout", io.StringIO()), _patched_attr(sys, "stderr", io.StringIO()):
+            create_post(prog_ns)
+        _check_equal(uploaded_counts, [1])
+        _check_equal(prog_ns.prepared_images, None)
+
+    # C5: _ApiSessionPool._coalesce_lookup propagates deterministic leader
+    # errors without duplicate follower network calls, and loops on early wait returns.
+    fail_calls = 0
+
+    def deterministic_fail(_svc: str, _u: str) -> Dict[str, Any]:
+        nonlocal fail_calls
+        fail_calls += 1
+        time.sleep(0.02)
+        raise ValueError("Record CID is not a blessed DAG-CBOR SHA-256 CID")
+
+    pool = _ApiSessionPool()
+    pool_tok = _API_SESSION_POOL.set(pool)
+    try:
+        with _check_raises(ValueError, "expected deterministic error", contains="Record CID"):
+            _run_concurrently([
+                lambda: pool.get_record("https://records.example", "at://did:plc:a/app.bsky.feed.post/1", deterministic_fail),
+                lambda: pool.get_record("https://records.example", "at://did:plc:a/app.bsky.feed.post/1", deterministic_fail),
+            ])
+        _check_equal(fail_calls, 1)
+    finally:
+        _API_SESSION_POOL.reset(pool_tok)
+        pool.close()
+
+    # C6: normalize_service_url rejects empty "?" and "#" delimiters too.
+    for empty_delim_url in (
+        "https://bsky.social?",
+        "https://bsky.social#",
+        "https://bsky.social/?",
+        "https://bsky.social/#",
+        "https://bsky.social/?#",
+    ):
+        with _check_raises(ValueError, f"accepted {empty_delim_url!r}", contains="without path/query/fragment"):
+            normalize_service_url(empty_delim_url, service_name="PDS")
+
+    # C7: Leading whitespace character references in <title> do not exhaust MAX_RAW_TITLE_CHARS.
+    padded_title = "<head><title>" + "&#10;&#32;&Tab;" * 2000 + "Actual Title</title></head>"
+    _check_equal(_card_metadata(padded_title)[1], "Actual Title")
+
+
+def test_second_pass_performance_optimizations():
+    # P1: Pure-ASCII sniff prefix skips statistical charset detection while
+    # still honoring XML declarations and falling back to Windows-1252.
+    detector_calls: List[int] = []
+    ascii_pad = b"<!--" + b"a" * HTML_CHARSET_SNIFF_BYTES + b"-->"
+    cp1252_tail = ascii_pad + b"<title>\x93Smart\x94</title>"
+    with _patched_globals(
+        _charset_detector=lambda: detector_calls.append(1) or _charset_detector()
+    ):
+        decoded = _decode_html_head(cp1252_tail, "text/html")
+        _check_equal(detector_calls, [])
+        _check("\u201cSmart\u201d" in decoded, repr(decoded[-40:]))
+        xml_latin2 = (
+            b'<?xml version="1.0" encoding="iso-8859-2"?>'
+            + ascii_pad
+            + b"<title>Za\xbf\xf3\xb3\xe6</title>"
+        )
+        decoded_xml = _decode_html_head(xml_latin2, None)
+        _check_equal(detector_calls, [])
+        _check("Zażółć" in decoded_xml, repr(decoded_xml[-40:]))
+
+    # P2: _parse_embed_metadata stops scanning once og:title/og:description/og:image
+    # property= values are all locked in, but never stops early on name= alone.
+    scanned_tags: List[int] = []
+    real_scan = _start_tag_match_end
+
+    def counting_scan(rawdata: str, i: int, limit: Optional[int] = None) -> int:
+        scanned_tags.append(i)
+        return real_scan(rawdata, i, limit)
+
+    og_complete_head = (
+        b"<head>"
+        b'<meta property="og:title" content="Title">'
+        b'<meta property="og:description" content="Desc">'
+        b'<meta property="og:image" content="https://example.com/a.jpg">'
+        + b'<link rel="preload" href="https://example.com/x.js">' * 200
+        + b"</head>"
+    )
+    with _patched_globals(_start_tag_match_end=counting_scan):
+        card, img = _parse_embed_metadata(
+            "https://example.com/", og_complete_head, "text/html", meta_charset=None
+        )
+    _check_equal((card["title"], card["description"], img), ("Title", "Desc", "https://example.com/a.jpg"))
+    if EXACT_START_TAG_SCAN:
+        _check_equal(len(scanned_tags), 4)  # <head> + 3 <meta> tags; 200 <link>s skipped
+
+    name_then_prop_head = (
+        b"<head><title>Fallback</title>"
+        b'<meta name="og:title" content="ByName">'
+        b'<meta name="og:description" content="DescByName">'
+        b'<meta name="og:image" content="https://example.com/name.jpg">'
+        b'<meta property="og:title" content="ByProp">'
+        b"</head>"
+    )
+    card2, _ = _parse_embed_metadata("https://example.com/", name_then_prop_head, "text/html")
+    _check_equal(card2["title"], "ByProp")
+
+    # P3: Fast non-<meta> start-tag skipping avoids HTMLParser.parse_starttag
+    # attribute unescaping on <link>/<script> and on post-charset <meta> tags in
+    # _HeadOffsetParser, while matching HTMLParser on tricky unquoted "/" values.
+    super_calls: List[int] = []
+    real_html_parse_starttag = HTMLParser.parse_starttag
+
+    def counting_super_starttag(self_parser: HTMLParser, i: int) -> int:
+        super_calls.append(i)
+        return real_html_parse_starttag(self_parser, i)
+
+    offset_page = (
+        b'<head><meta charset="utf-8">'
+        + b'<link rel="stylesheet" href="/a.css?x=1&amp;y=2">' * 50
+        + b'<meta name="extra" content="ignored">' * 50
+        + b"<script src=a.js/>body_not_self_closed</head><body></script></head><body>after"
+    )
+    with _patched_attr(HTMLParser, "parse_starttag", counting_super_starttag):
+        prefix = _HeadPrefix(MAX_EMBED_HEAD_BYTES)
+        prefix.feed(offset_page)
+        extracted = prefix.result()
+    _check_equal(prefix.meta_charset, "utf-8")
+    _check_equal(len(super_calls), 1)  # only the first <meta charset="utf-8"> needed attrs
+    _check_equal(extracted, offset_page[: offset_page.rindex(b"</head>")])
+
+    # P4: validate_args fails fast on guaranteed-oversized --original-link-in-post
+    # and --original-link-in-alt before image worker / login.
+    def make_cli_ns(**overrides: Any) -> argparse.Namespace:
+        defaults = dict(
+            pds_url="https://bsky.social",
+            record_service_url="https://public.api.bsky.app",
+            allow_insecure_pds=False,
+            handle="alice.test",
+            password="secret",
+            text="",
+            image=["a.jpg"],
+            alt_text=None,
+            original_link_in_alt=False,
+            original_link_in_post=False,
+            lang=None,
+            reply_to=None,
+            embed_url=None,
+            embed_ref=None,
+        )
+        defaults.update(overrides)
+        return argparse.Namespace(**defaults)
+
+    with _check_raises(ValueError, "2 images with --original-link-in-post must fail fast", contains="300-character"):
+        validate_args(make_cli_ns(image=["a.jpg", "b.jpg"], original_link_in_post=True))
+    with _check_raises(ValueError, "oversized caption with --original-link-in-post must fail fast", contains="300-character"):
+        validate_args(make_cli_ns(text="x" * 140, image=["a.jpg"], original_link_in_post=True))
+    with _check_raises(ValueError, "oversized UTF-8 bytes with --original-link-in-post must fail fast", contains="byte limit"):
+        validate_args(make_cli_ns(text="\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466" * 120, image=["a.jpg"], original_link_in_post=True))
+    with _check_raises(ValueError, "oversized --alt-text with --original-link-in-alt must fail fast", contains="Image 1:"):
+        validate_args(make_cli_ns(image=["a.jpg"], alt_text=["x" * 1900], original_link_in_alt=True))
+    # Borderline short post and alt text still pass pre-flight validation.
+    validate_args(make_cli_ns(text="Short caption", image=["a.jpg"], alt_text=["Short alt"], original_link_in_post=True, original_link_in_alt=True))
+
+    # P5: Fresh import skips compiling image worker functions until first image use,
+    # and normalize_service_url caches repeated normalizations.
+    lazy_probe = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(Path(bsky.__file__).resolve().parent)!r})\n"
+        "import create_bsky_post as b\n"
+        "before = b._IMAGE_WORKER_LOADED\n"
+        "fmt = b._preflight_image(b'\\xff\\xd8\\xff\\xe0')\n"
+        "after = b._IMAGE_WORKER_LOADED\n"
+        "print(before, fmt, after)\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", lazy_probe],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    _check(completed.returncode == 0, completed.stderr[-1000:])
+    _check_equal(completed.stdout.strip(), "False JPEG True")
+
+    bsky._normalize_service_url_cached.cache_clear()
+    _check_equal(_api_url("https://bsky.social", "com.atproto.server.createSession"), "https://bsky.social/xrpc/com.atproto.server.createSession")
+    _check_equal(_api_url("https://bsky.social", "com.atproto.repo.createRecord"), "https://bsky.social/xrpc/com.atproto.repo.createRecord")
+    _check(bsky._normalize_service_url_cached.cache_info().hits >= 1)
+
+
+def test_second_pass_security_fixes():
+    # S1: _original_image_urls enforces public HTTPS origin + #atproto_pds on didDoc
+    # endpoints, and validates session["did"] and raw SHA-256 blob CIDs.
+    did = "did:plc:me"
+    valid_cid = _raw_blob_cid(b"img")
+    media = {"$type": "app.bsky.embed.images", "images": [
+        {"image": {"ref": {"$link": valid_cid}}}
+    ]}
+    for untrusted_ep in (
+        "https://localhost",
+        "https://127.0.0.1",
+        "https://169.254.169.254",
+        "https://192.168.1.10",
+        "https://[::1]",
+        "https://[2001:db8::1]",
+        "https://actual-pds.example:8443",
+    ):
+        sess = {"did": did, "didDoc": {"id": did, "service": [
+            {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": untrusted_ep}
+        ]}}
+        urls = _original_image_urls("https://gateway.example", sess, {"embed": media})
+        _check(urls[0].startswith("https://gateway.example/xrpc/"), f"accepted {untrusted_ep!r}: {urls}")
+
+    # "#other" is ignored; explicit "#atproto_pds" wins and strips ":443" / root dot.
+    sess_ids = {"did": did, "didDoc": {"id": did, "service": [
+        {"id": "#other", "type": "AtprotoPersonalDataServer", "serviceEndpoint": "https://wrong.example"},
+        {"type": "AtprotoPersonalDataServer", "serviceEndpoint": "https://fallback.example"},
+        {"id": f"{did}#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": "https://real-pds.example.:443"},
+    ]}}
+    _check_equal(
+        _original_image_urls("https://gateway.example", sess_ids, {"embed": media}),
+        [f"https://real-pds.example/xrpc/com.atproto.sync.getBlob?did={did}&cid={valid_cid}"],
+    )
+
+    with _check_raises(ValueError, "accepted malformed session did", contains="did"):
+        _original_image_urls("https://gateway.example", {"did": "not-a-did"}, {"embed": media})
+    for bad_cid in ("not-a-cid", _TEST_CID):  # _TEST_CID is DAG-CBOR (0x71), not raw blob (0x55)
+        bad_media = {"$type": "app.bsky.embed.images", "images": [{"image": {"ref": {"$link": bad_cid}}}]}
+        with _check_raises(ValueError, f"accepted bad blob CID {bad_cid!r}", contains="blob CID"):
+            _original_image_urls("https://gateway.example", {"did": did}, {"embed": bad_media})
+
+    # S2: _worker_import_paths excludes the script's own directory even when cwd differs.
+    with tempfile.TemporaryDirectory() as fake_cwd, tempfile.TemporaryDirectory() as fake_script_dir, \
+            tempfile.TemporaryDirectory() as site_dir:
+        resolved_cwd = str(Path(fake_cwd).resolve())
+        resolved_script = str(Path(fake_script_dir).resolve())
+        resolved_site = str(Path(site_dir).resolve())
+        fake_file = str(Path(fake_script_dir) / "create_bsky_post.py")
+        with _patched_attr(bsky, "__file__", fake_file), \
+                _patched_attr(Path, "cwd", classmethod(lambda _cls: Path(resolved_cwd))), \
+                _patched_attr(sys, "path", ["", resolved_cwd, resolved_script, resolved_site]):
+            worker_paths = _worker_import_paths()
+        _check_equal(worker_paths, [resolved_site])
+
+    # S3: upload_file, _inspect_images_in_worker, prepare_images, and create_post
+    # enforce programmatic bounds before network/worker execution.
+    net_calls: List[Any] = []
+    with _patched_globals(_open_api_response=lambda *a, **k: net_calls.append((a, k))):
+        for bad_mime in ("text/html", "image/svg+xml", "image/png\r\nX-Inj: 1"):
+            with _check_raises(ValueError, f"upload_file accepted {bad_mime!r}", contains="MIME type"):
+                upload_file("https://pds.example", "token", b"123", bad_mime)
+        for bad_bytes in (b"", b"x" * (MAX_IMAGE_SIZE_BYTES + 1)):
+            with _check_raises(ValueError, "upload_file accepted invalid byte length", contains="bytes"):
+                upload_file("https://pds.example", "token", bad_bytes, "image/png")
+    _check_equal(net_calls, [])
+
+    worker_spawns: List[Any] = []
+    with _patched_attr(subprocess, "run", lambda *a, **k: worker_spawns.append(1)):
+        with _check_raises(ValueError, "worker accepted >4 images", contains="At most"):
+            _inspect_images_in_worker([b"x"] * (MAX_IMAGES_PER_POST + 1))
+    _check_equal(worker_spawns, [])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        p1 = Path(tmpdir) / "1.png"
+        p2 = Path(tmpdir) / "2.png"
+        Image.new("RGB", (2, 2)).save(p1, format="PNG")
+        Image.new("RGB", (2, 2)).save(p2, format="PNG")
+        with _check_raises(ValueError, "prepare_images accepted >4 paths", contains="At most"):
+            prepare_images([str(p1)] * 5)
+        for bad_alts in (["only-one"], ["a", "b", "c"]):
+            with _check_raises(ValueError, f"prepare_images accepted {bad_alts!r}", contains="--alt-text count"):
+                prepare_images([str(p1), str(p2)], bad_alts)
+        with _check_raises(ValueError, "prepare_images accepted oversized alt", contains="character limit"):
+            prepare_images([str(p1)], ["x" * (MAX_ALT_TEXT_CHARS + 1)])
+
+    login_calls: List[int] = []
+    base_prog = dict(
+        pds_url="https://pds.example",
+        record_service_url="https://records.example",
+        handle="alice.test",
+        password="secret",
+        verbose=False,
+        text="ok",
+        lang=None,
+        reply_to=None,
+        embed_ref=None,
+        embed_url=None,
+        image=None,
+    )
+    with _patched_globals(bsky_login_session=lambda *_a: login_calls.append(1)):
+        with _check_raises(ValueError, "create_post accepted oversized text", contains="byte limit"):
+            create_post(argparse.Namespace(**dict(base_prog, text="x" * (MAX_POST_BYTES + 1))))
+        with _check_raises(ValueError, "create_post accepted invalid lang", contains="language tag"):
+            create_post(argparse.Namespace(**dict(base_prog, lang=["not_valid!!"])))
+        with _check_raises(ValueError, "create_post accepted image + embed_url", contains="only one media source"):
+            create_post(argparse.Namespace(**dict(base_prog, image=["a.png"], embed_url="https://example.com")))
+    _check_equal(login_calls, [])
+
+    # S4: fetch_embed_url_card validates pds_url and access_token before _safe_download.
+    downloads: List[Any] = []
+    with _patched_globals(_safe_download=lambda *a, **k: downloads.append(a)):
+        with _check_raises(ValueError, "fetch_embed_url_card accepted http pds"):
+            fetch_embed_url_card("http://bsky.social", "token", "https://example.com/")
+        with _check_raises(ValueError, "fetch_embed_url_card accepted bad token", contains="Invalid access token"):
+            fetch_embed_url_card("https://pds.example", "bad token\r\n", "https://example.com/")
+    _check_equal(downloads, [])
+
+    # S5: _warn and _warn_if_old_pillow sanitize terminal control & BiDi characters centrally.
+    err_buf = io.StringIO()
+    with _patched_attr(sys, "stderr", err_buf), _patched_globals(
+        _WARNED_OLD_PILLOW=False,
+        _installed_pillow_version=lambda: "9.0.0\x1b[31m\u202e",
+    ):
+        _warn_if_old_pillow()
+    rendered_warn = err_buf.getvalue()
+    _check("\x1b" not in rendered_warn and "\u202e" not in rendered_warn, repr(rendered_warn))
+    _check("\\x1b" in rendered_warn and "\\u202e" in rendered_warn, repr(rendered_warn))
+
+
+def test_second_pass_bloat_and_dead_code_cleanup():
+    # B1/B7: Dead and single-site redundant helpers are removed from create_bsky_post.
+    for removed in ("_is_utf16_or_utf32_label", "_is_usable_meta_charset", "_require_post_uri"):
+        _check(not hasattr(bsky, removed), f"{removed} still present on module")
+
+    # B3: _clone_json_value iteratively deep-copies nested dicts, lists, and scalars.
+    nested = {"a": [1, {"b": ["x", None, True]}], "empty": []}
+    cloned = _clone_json_value(nested)
+    _check_equal(cloned, nested)
+    cloned["a"][1]["b"].append("mutated")
+    _check_equal(nested["a"][1]["b"], ["x", None, True])
+    _check_equal(_clone_json_value("scalar"), "scalar")
+
+    # B4: _first_meta_attrs captures first occurrences and stops early once satisfied.
+    seen_count = 0
+
+    def attr_stream() -> Iterator[tuple[str, Optional[str]]]:
+        nonlocal seen_count
+        for pair in (
+            ("data-ignore", "0"),
+            ("property", "og:title"),
+            ("property", "og:second"),
+            ("content", "Hello"),
+            ("name", "description"),
+            ("data-never-reached", "1"),
+        ):
+            seen_count += 1
+            yield pair
+
+    _check_equal(
+        _first_meta_attrs(attr_stream(), "content", "property", "name"),
+        ("Hello", "og:title", "description"),
+    )
+    _check_equal(seen_count, 5)  # stopped before "data-never-reached"
+
+    # B6: _image_embed_items unwraps both direct image embeds and recordWithMedia.
+    imgs = [{"alt": "a"}]
+    _check_equal(_image_embed_items({"embed": {"$type": "app.bsky.embed.images", "images": imgs}}), imgs)
+    _check_equal(
+        _image_embed_items({
+            "embed": {
+                "$type": "app.bsky.embed.recordWithMedia",
+                "media": {"$type": "app.bsky.embed.images", "images": imgs},
+            }
+        }),
+        imgs,
+    )
+    _check_equal(_image_embed_items({"text": "plain"}), None)
+
+    # B7: _require_post_collection rejects non-post collections with caller context.
+    with _check_raises(ValueError, "accepted list URI as post", contains="Reply target must reference an app.bsky.feed.post"):
+        _require_post_collection(parse_uri("at://did:plc:me/app.bsky.graph.list/3k"), "Reply target")
 
 
 def run_self_tests() -> None:

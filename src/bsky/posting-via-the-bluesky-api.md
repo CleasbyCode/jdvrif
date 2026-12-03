@@ -5,7 +5,7 @@ A guide to creating posts via the Bluesky API, including rich-text facets
 and website cards — with the safety rails a script needs when it fetches
 untrusted content from the open web.
 
-*July 23, 2026 — updated October 21, 2026*
+*July 23, 2026 — updated December 2, 2026*
 
 This post is an updated companion to the AT Protocol team's original
 [Posting via the Bluesky API](https://atproto.com/blog/create-post)
@@ -14,19 +14,21 @@ The script described here is a **security-hardened fork** of that original:
 
 * Original: <https://github.com/bluesky-social/cookbook/blob/main/python-bsky-post/create_bsky_post.py>
 * Fork: <https://github.com/CleasbyCode/cookbook/blob/main/python-bsky-post/create_bsky_post.py>
-* Fork (gist): <https://gist.github.com/CleasbyCode/1eb678ca1fa1975b1c1e20aeec33637e>
 
 The fork keeps the spirit of the original — a single standalone Python file
 that shows what's really going on behind the SDK abstractions — but brings it
 up to date with current lexicon limits (including the [April 2026 increase of
 the image size limit to 2 MB](https://github.com/bluesky-social/atproto/discussions/4832)),
-adds hashtag/cashtag facets, per-image alt text, aspect ratios, language tags,
-and record-with-media embeds, and treats every network fetch as potentially
-hostile.
+adds hashtag/cashtag facets, per-image alt text, aspect ratios, metadata-intact
+`getBlob` download links (`--original-link-in-alt` / `--original-link-in-post`),
+language tags, and record-with-media embeds, and treats every network fetch as
+potentially hostile.
 
-It requires Python 3.11+ with `requests`, `pillow` and `chardet`.
-`requirements.txt` pins these packages and also `urllib3` and `idna`, which
-are transitive dependencies of `requests` used directly by the SSRF/TLS layer:
+It requires Python 3.11+ with `requests` and `pillow`, plus `chardet`
+(optional at runtime, with `charset-normalizer` as fallback, but pinned for
+reliable charset detection on pages that declare none). `requirements.txt`
+pins these packages and also `urllib3` and `idna`, which are transitive
+dependencies of `requests` used directly by the SSRF/TLS layer:
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -49,10 +51,11 @@ password. App passwords can be revoked individually and cannot change your
 authentication settings, though they still grant access to publish and manage
 account content.
 
-Set your credentials as environment variables. In an interactive Bash shell,
-read the password at a hidden prompt so its value is not typed into a command
-that shell history can retain. Command-line passwords are visible to other
-local users via `ps`; the script warns you if you pass `--password`:
+Set your credentials as environment variables (you can also pass `--handle` on
+the command line for the handle alone). In an interactive Bash shell, read the
+password at a hidden prompt so its value is not typed into a command that shell
+history can retain. Command-line passwords are visible to other local users via
+`ps`; the script warns you if you pass `--password`:
 
 ```bash
 export ATP_AUTH_HANDLE='your-handle.bsky.social'
@@ -105,10 +108,13 @@ Posting requires a session. The script calls
 `com.atproto.server.createSession` with your handle and app password and
 receives an access token (`accessJwt`), a refresh token (`refreshJwt`), and
 your account DID. Since the script publishes a single post, it never refreshes
-the session. Instead, on normal cleanup, whether the post succeeded or not, it
-attempts to revoke the session with `com.atproto.server.deleteSession`. This
-is best effort: if revocation fails, the script warns, and the session may stay
-valid until it expires. A forcibly killed run skips the attempt entirely.
+the session. Instead, on normal exit or error — provided `createSession`
+returned a refresh token — it attempts to revoke the session with
+`com.atproto.server.deleteSession`, whether the post succeeded or not. This
+is best effort: if revocation fails, the script warns, and the session may
+stay valid until it expires. Revocation is skipped on `Ctrl-C`
+(`KeyboardInterrupt`) so an unreachable PDS cannot stall exit, and a forcibly
+killed run skips the attempt as well.
 
 ```python
 def bsky_login_session(pds_url: str, handle: str, password: str) -> Dict:
@@ -131,7 +137,7 @@ def bsky_login_session(pds_url: str, handle: str, password: str) -> Dict:
     # are credentials. A missing refresh token only means no logout.
     if not _is_bearer_token(access_token):
         raise ValueError("createSession response has a missing or malformed accessJwt")
-    if "refreshJwt" in data and not _is_bearer_token(data["refreshJwt"]):
+    if data.get("refreshJwt") is not None and not _is_bearer_token(data["refreshJwt"]):
         raise ValueError("createSession response has a malformed refreshJwt")
     if not _is_did(did):
         raise ValueError("createSession response has a missing or malformed did")
@@ -148,18 +154,19 @@ blindly, and what it returns is checked: a blank, malformed or over-long
 error Requests raises for the header it cannot send). That DID is the repo
 the post is created in: the `createRecord` answer, and the `getRecord` lookup
 that recovers from an interrupted one, are checked against it (reply and quote
-targets are checked against their own DIDs). `_is_did` measures the value against the
-AT Protocol DID specification's 2,048-character (2 KiB) limit before matching it, so a hostile server cannot
-make the check scan a multi-megabyte string. And `_raise_for_xrpc`, which every API call goes through, reads the
-XRPC error body instead of raising a bare `401 Client Error`. Only a 2xx
-counts as success: Requests' `resp.ok` would also pass a 1xx such as
-`101 Switching Protocols`, which `http.client` hands back as the final status,
-and anything from 600 up. Login is where a
+targets are checked against their own DIDs). `_is_did` measures the value
+against the AT Protocol DID specification's 2,048-character (2 KiB) limit
+before matching it, so a hostile server cannot make the check scan a
+multi-megabyte string. And `_raise_for_xrpc`, which every API call goes
+through, reads the XRPC error body instead of raising a bare
+`401 Client Error`. Only a 2xx counts as success: Requests' `resp.ok` would
+also pass a 1xx such as `101 Switching Protocols`, which `http.client` hands
+back as the final status, and anything from 600 up. Login is where a
 first-time user is most likely to get stuck and the status code alone never
 says why, so it also takes a table of remedies keyed by error name. The output
 is two lines, the server's error and then the hint (wrapped here for width):
 
-```
+```text
 Error: Login failed with HTTP 401 (AuthFactorTokenRequired: A sign in code has
     been sent to your email address).
 This account has email two-factor authentication enabled, which the account
@@ -179,9 +186,9 @@ it for secrets.
 The PDS defaults to `https://bsky.social` and can be pointed elsewhere with
 `--pds-url` or the `ATP_PDS_HOST` environment variable (the record lookup
 service has the same pairing: `--record-service-url` / `ATP_RECORD_SERVICE_HOST`).
-Either way the URL must be HTTPS and must be a bare scheme and host, with no
-path, query, or fragment. Plain HTTP is only allowed with
-`--allow-insecure-pds`, and even then only for `localhost` itself or a
+Either way the URL must be HTTPS and must be a scheme and host (with an
+optional port, and no path, query, or fragment). Plain HTTP is only allowed
+with `--allow-insecure-pds`, and even then only for `localhost` itself or a
 loopback IP literal, so the flag is useful for local development but can't be
 abused to send credentials in cleartext across a network. Nothing else counts:
 `127.0.0.1.`, with its trailing dot, is no IP literal to `getaddrinfo` but a
@@ -233,8 +240,10 @@ the PDS would otherwise generate). Why that matters is covered under
 [the security layer](#the-security-layer).
 
 The script validates the text length against the lexicon's 3,000-byte
-`maxLength` before posting. The separate 300-*grapheme* limit is left to the
-PDS to enforce, because Python's standard library has no extended grapheme
+`maxLength` before posting. For ordinary posts the separate 300-*grapheme*
+limit is left to the PDS to enforce (when `--original-link-in-post` appends
+download links, the script also checks a strict UAX #29 grapheme lower bound
+locally), because Python's standard library has no full extended grapheme
 cluster segmentation — a theme that will come up again with card text.
 
 ## Setting the Post's Language
@@ -275,6 +284,8 @@ build their own when called directly:
 
 ```python
 def _byte_offsets(text: str) -> List[int]:
+    if text.isascii():
+        return list(range(len(text) + 1))
     offsets = [0]
     for character in text:
         offsets.append(offsets[-1] + len(character.encode("UTF-8")))
@@ -302,7 +313,7 @@ The fork skips a handle whatever the failure, timeouts included, and adds:
   `@alice.com@bob.com` is left as plain text instead of being shortened to a
   different handle (`alice.bsky`, `alice.com`); the same word-boundary check
   applies after the candidate,
-* case-insensitive de-duplication, so the same handle mentioned twice is
+* case-insensitive deduplication, so the same handle mentioned twice is
   resolved once,
 * concurrent lookups (up to 8 at a time) sharing one 20-second overall budget,
   so a post full of unresolvable handles cannot stall for minutes,
@@ -310,35 +321,39 @@ The fork skips a handle whatever the failure, timeouts included, and adds:
 
 ### Links
 
-URLs are matched, then trailing punctuation is trimmed the way people
+URLs are matched (ending at whitespace or a zero-width space), then trailing
+punctuation and BiDi formatting marks/isolates are trimmed the way people
 actually write: `https://bsky.app.` drops the final period, typographic
-quotes and non-ASCII closing brackets (`“https://example.com”`,
-`「https://example.com」`) are dropped, and bracket trimming is
-balance-aware: a trailing `)` stays only when it closes a `(` opened earlier
-in the URL, so `(https://example.com/a_(b))` keeps the parenthesis that
-belongs to the URL and drops the one that doesn't, and
-`https://example.com/a)_(b)` keeps its last one. Every candidate is finally
+quotes, non-ASCII closing brackets, and non-ASCII sentence punctuation
+(`“https://example.com”`, `「https://example.com」`, `https://example.com…`,
+`https://example.com。`), and BiDi wrappers (`⁦https://example.com/⁩`) are
+dropped, and bracket trimming is balance-aware: a trailing `)` stays only when
+it closes a `(` opened earlier in the URL, so `(https://example.com/a_(b))`
+keeps the parenthesis that belongs to the URL and drops the one that doesn't,
+and `https://example.com/a)_(b)` keeps its last one. Every candidate is finally
 re-parsed and must be a well-formed `http(s)` URL with no embedded
-credentials, no empty host label (`https://.../x`), and a port from 1 to
-65535 before it becomes a facet.
+credentials, BiDi controls, or empty host label (`https://.../x`), and a port
+from 1 to 65535 before it becomes a facet.
 
 ### Hashtags and cashtags
 
 New in the fork. Hashtags follow the official composer's rules: they support
 the fullwidth `＃` as well as `#`, end at whitespace or at an invisible
 character such as a zero-width space or joiner (so `#foo` followed by a
-zero-width space and `bar` tags `foo`), may not start with the emoji
-variation selector U+FE0F, strip trailing punctuation, and are rejected when made only of ASCII
-digits and punctuation. They also enforce the 64-grapheme / 640-byte lexicon
-limits with a conservative count. Nonspacing and enclosing combining marks
-extend the preceding cluster, but spacing marks are counted separately: some,
-including Myanmar U+102B, begin new graphemes. Tags that exceed the bound remain
-plain text; their presence does not invalidate the post. Cashtags like `$TSLA`
-become tags too:
+zero-width space and `bar` tags `foo`), may not start with the emoji variation
+selector U+FE0F, strip trailing punctuation, and are rejected when made only
+of ASCII digits and punctuation. They also enforce the 64-grapheme / 640-byte
+lexicon limits with a conservative count. Nonspacing and enclosing combining
+marks extend the preceding cluster, but spacing marks are counted separately:
+some, including Myanmar U+102B, begin new graphemes. Tags that exceed the
+bound remain plain text; their presence does not invalidate the post. Cashtags
+like `$TSLA` become tags too:
 
 ```python
 HASHTAG_REGEX = re.compile(
-    r"(^|\s)([#＃])(?!️)([^\s­⁠ ​‌‍⃢]+)"
+    r"(^|\s)([#＃])(?!" "\ufe0f" r")([^\s"
+    "\u00ad\u2060\u200a\u200b\u200c\u200d\u20e2"
+    r"]+)"
 )
 CASHTAG_REGEX = re.compile(
     r"(^|\s|\()\$([A-Za-z][A-Za-z0-9]{0,4})"
@@ -437,34 +452,42 @@ mirror of the server's rules, and they exist to bound Pillow's memory use
 before the service ever sees the file.
 
 Files are read defensively: opened with `O_NOFOLLOW` (with an lstat/fstat
-identity check on platforms that lack it) and `O_NOCTTY`, and required to be
-regular files.
-So a path whose final component is a symlink, or a device such as
+identity check on platforms that lack it), `O_NOCTTY`, `O_CLOEXEC`,
+`O_BINARY` (so Windows CRT mode never treats byte `0x1A` of a PNG header as
+EOF), and `O_NONBLOCK` (so opening a FIFO cannot hang before `fstat` rejects
+it; blocking reads are restored once verified as a regular file).
+So a path whose final component is a symlink, a FIFO, or a device such as
 `/dev/stdin`, is refused. Symlinked *directories* earlier in the path are still
 followed; the check guards the file itself, not every component leading to it.
 
 All local images supplied with `--image` are read and validated before the
-script logs in, so a
-typo in the fourth filename fails the command before any network request is
-made and before a single blob is uploaded. Each image first passes a format
-check in the parent process. WebP RIFF canvas dimensions are checked here too,
-because its native decoder can allocate canvas buffers during `Image.open()`,
-before Pillow returns dimensions to the caller. Then the whole batch is decoded
-in one worker process:
+script logs in, so a typo in the fourth filename fails the command before any
+network request is made and before a single blob is uploaded. Each image first
+passes parent-process preflight: magic-byte format detection plus PNG `IHDR`
+dimensions and `acTL` frame/total-pixel limits, WebP RIFF canvas dimensions
+and `ANMF` frame/total-pixel limits (because its native decoder can allocate
+canvas buffers during `Image.open()`, before Pillow returns dimensions to the
+caller), and GIF block-count limits. The preflighted formats are passed along
+so the worker skips repeating preflight, and the whole batch is decoded in one
+worker process:
 
 ```python
 def inspect_images(images: List[tuple[bytes, str]]) -> List[Dict[str, Any]]:
     """Validate (bytes, source) pairs; the sources only label errors."""
     if not images:
         return []
+    preflighted_formats: List[str] = []
     for img_bytes, source in images:
         try:
             # This check runs before even starting a native decoder process.
-            _preflight_image(img_bytes)
+            preflighted_formats.append(_preflight_image(img_bytes))
         except ValueError as exc:
             raise ValueError(f"Invalid image {source!r}: {exc}") from exc
     try:
-        results = _inspect_images_in_worker([img_bytes for img_bytes, _ in images])
+        results = _inspect_images_in_worker(
+            [img_bytes for img_bytes, _ in images],
+            preflighted_formats=preflighted_formats,
+        )
     except (OSError, ValueError) as exc:
         noun = "image" if len(images) == 1 else "images"
         sources = ", ".join(repr(source) for _, source in images)
@@ -481,24 +504,28 @@ The worker fully decodes each image. Where Pillow's plugin has its own
 `verify()` (PNG, whose data-chunk CRCs decoding skips), that pass runs first on
 a separate open. For JPEG, GIF and WebP `verify()` checks nothing, so those
 are opened once and the full decode does the checking; JPEG `verify()` would
-not reject truncated pixel data anyway. The parent kills and
-reaps the worker if it runs longer than 15 seconds for interpreter start-up
-plus five seconds per image. Where Python's `resource` module is available, the
-worker also installs a 768 MiB address-space limit, a matching CPU-time limit,
-a 16 KiB output-file limit and a zero core-dump size before restoring
-`sys.path` and importing Pillow. The output-file limit does not cover core dumps, so without the last
-one a crash in a native decoder could write hundreds of megabytes, image
-bytes included, to disk or to a crash handler. Each is lowered to
-any stricter limit the script already runs under, never raised. These limits
-are enforced on Linux. macOS has no enforced address-space limit (its
-`RLIMIT_RSS` is a compatibility alias of `RLIMIT_AS`, which XNU does not enforce and which refuses a finite
-value), so the worker skips that one there and installs the others. The
-worker receives image bytes without the parent's posting credentials, and
-reads them one image at a time, so only the image being decoded counts against
-its address-space limit, not the whole batch. It runs
+not reject truncated pixel data anyway. The parent kills and reaps the worker
+if it runs longer than 15 seconds for interpreter startup plus five seconds
+per image. The child is launched with `-I -S -B` inside an empty temporary
+working directory, with both the caller's working directory and the script's
+own directory excluded from `sys.path` and the environment restricted to
+`PATH`, `SYSTEMROOT`, `WINDIR`, `LANG`, and `LC_ALL`. Where Python's
+`resource` module is available, the worker also installs a 768 MiB
+address-space limit, a matching CPU-time limit, a 16 KiB output-file limit, a
+64 open-file-descriptor limit (`RLIMIT_NOFILE`), and a zero core-dump size
+before restoring `sys.path` and importing Pillow. The output-file limit does
+not cover core dumps, so without the last one a crash in a native decoder
+could write hundreds of megabytes, image bytes included, to disk or to a crash
+handler. Each is lowered to any stricter limit the script already runs under,
+never raised. These limits are enforced on Linux. macOS has no enforced
+address-space limit (`RLIMIT_AS` is a compatibility alias for `RLIMIT_RSS`,
+and XNU's `setrlimit` rejects lowering it with `EINVAL`), so the worker skips
+that one there and installs the others. The worker receives image bytes without the parent's posting
+credentials, and reads them one image at a time, so only the image being
+decoded counts against its address-space limit, not the whole batch. It runs
 only the decoding code, taken from this script's own definitions, rather than
 the whole script: it never imports Requests, TLS, or the HTML parser, which
-cuts its start-up from about 215 ms to about 65 ms and leaves roughly 20 MiB
+cuts its startup from about 215 ms to about 65 ms and leaves roughly 20 MiB
 more of its address-space limit to the decoder. Of Pillow's format plugins it
 loads only the one for the image's detected format (plus the few Pillow always
 registers). Asking Pillow for WebP would otherwise make it import every plugin
@@ -545,11 +572,16 @@ deliberately embedded in those segments.
 The upload itself is unchanged in principle: bytes go to
 `com.atproto.repo.uploadBlob`, and the returned `blob` object is embedded in
 the post's `app.bsky.embed.images` array. The answer is checked first: its
-`ref` must be the CID of exactly the bytes sent (CIDv1, raw codec, SHA-256),
-and its `mimeType` and `size` must be the ones uploaded, so the PDS cannot
-substitute another blob or relabel this one; and only those four fields are
-copied into the post, never anything else the answer carries. With several images the uploads run
-concurrently, and the array keeps the order the images were given in.
+`$type` must be `"blob"`, its `ref` must be the CID of exactly the bytes sent
+(CIDv1, raw codec, SHA-256), and its `mimeType` and `size` must be the ones
+uploaded, so the PDS cannot substitute another blob or relabel this one; and
+only those four fields (`$type`, `ref`, `mimeType`, `size`) are copied into
+the post, never anything else the answer carries. With several images the
+uploads run concurrently, and the array keeps the order the images were given
+in. After publication the script prints each image's `com.atproto.sync.getBlob`
+URL so you can retrieve the untouched original bytes, and `--original-link-in-alt`
+or `--original-link-in-post` can publish those links in the alt text or (for a
+single image) in the post body itself (see [Putting It All Together](#putting-it-all-together)).
 
 ## Website Card Embeds
 
@@ -576,36 +608,43 @@ points to. The fork's changes:
   over 1,024 characters, which no real one approaches, is not parsed at all:
   the parser is quadratic in it, and repeated `Content-Type` headers arrive
   joined into one value of megabytes), then an
-  in-document `<meta charset>` (a UTF-16 or UTF-32 label there is ignored, as
-  in browsers, recognised by the codec it names so aliases such as `utf16`
-  or `u16` count too), then UTF-8, and only then a statistical guess. A
-  server charset that decodes the head strictly settles it at once, before
-  the head is tokenized for a `<meta>`. The `<meta>` is
-  found by tokenizing the first 64 KiB, not by the usual regex search (as
-  in BeautifulSoup): those regexes backtrack on hostile markup (cubically,
-  for a crafted XML declaration: minutes for 64 KiB), and a regex holds the
-  interpreter lock, so no deadline could stop it. The guess tries an XML
-  declaration's `encoding=` on the first line (found by a linear scan that
-  gives the same answer as BeautifulSoup's regex), then `chardet` (or, where
-  it is missing, `charset-normalizer`, which Requests already depends on and
-  which misreads East Asian pages) over the first 64 KiB. A guess made with
-  less than 0.2 confidence is ignored: chardet 7 still answers for a few
-  bytes, and reads a French windows-1252 page as MacCyrillic at about 0.1,
-  so such a page falls back to windows-1252, the web's default. The first of
-  these that decodes the whole head strictly wins, so a wrong label falls
-  through to the next rather than producing mojibake; failing that, a label
-  that still mostly decodes (one stray byte in a comment, say) is used with
-  replacement characters before any guess is made. The guess is checked
-  against the whole head, never against the 64 KiB it was made from, whose
-  last multi-byte character the cut may have split. A label must name a real character set:
-  Python also has codecs such as `zlib`, `bz2` and `base64` that transform
-  bytes into bytes, and text codecs such as `idna` and `unicode_escape` that are no
-  page encoding, so `charset=zlib` would otherwise inflate a small head
-  without bound or crash the post; such labels, and UTF-7 (as in browsers),
-  are skipped. The guess only ever looks at the first
-  64 KiB: run over a whole 1 MB head it took about three seconds of the parse
-  budget, and now takes under 0.2 s. A page served in a non-UTF-8 encoding
-  therefore still yields correct card text;
+  in-document `<meta charset>` (unrecognized labels and UTF-16 or UTF-32
+  labels there are skipped, as in browsers, recognized by the codec they name
+  so aliases such as `utf16` or `u16` count too, allowing a later valid
+  `<meta>` in the head to apply), then UTF-8, and only then a statistical
+  guess. On a
+  live link-card fetch, the streaming head tokenizer already captures the
+  first usable `<meta charset>` within the leading 64 KiB during the download pass
+  so no second 64 KiB scan is needed (a direct fallback pass tokenizing the
+  first 64 KiB runs only when `_decode_html_head()` is called directly
+  without `_HeadPrefix`); a server `Content-Type` charset that decodes the
+  head strictly still takes precedence over `<meta>`. Avoiding the usual
+  regex search (as in BeautifulSoup) avoids regexes that backtrack on hostile
+  markup (cubically, for a crafted XML declaration: minutes for 64 KiB),
+  holding the interpreter lock so no deadline could stop them. The guess
+  tries an XML declaration's `encoding=` on the first line (found by a linear
+  scan that gives the same answer as BeautifulSoup's regex), then — provided
+  the leading 64 KiB is not pure ASCII (which distinguishes no 8-bit charset
+  and falls straight through to `windows-1252` without importing a detector) —
+  `chardet` (or, where it is missing, `charset-normalizer`, which Requests
+  already depends on and which misreads East Asian pages) over the first
+  64 KiB. A guess made with less than 0.2 confidence is ignored: chardet 7 still
+  answers for a few bytes, and reads a French windows-1252 page as
+  MacCyrillic at about 0.1, so such a page falls back to windows-1252, the
+  web's default. The first of these that decodes the whole head strictly
+  wins, so a wrong label falls through to the next rather than producing
+  mojibake; failing that, a label that still mostly decodes (one stray byte
+  in a comment, say) is used with replacement characters before any guess is
+  made. The guess is checked against the whole head, never against the 64 KiB
+  it was made from, whose last multi-byte character the cut may have split. A
+  label must name a real character set: Python also has codecs such as
+  `zlib`, `bz2` and `base64` that transform bytes into bytes, and text codecs
+  such as `idna` and `unicode_escape` that are no page encoding, so
+  `charset=zlib` would otherwise inflate a small head without bound or crash
+  the post; such labels, and UTF-7 (as in browsers), are skipped. The guess
+  only ever looks at the first 64 KiB: run over a whole 1 MB head it took
+  about three seconds of the parse budget, and now takes under 0.2 s. A page
+  served in a non-UTF-8 encoding therefore still yields correct card text;
 * a page that declares a non-HTML `Content-Type` (a PDF, a video) is refused
   before its body is downloaded; one that declares no type is still read;
 * only the page's `<head>` is downloaded and parsed (everything before the
@@ -625,21 +664,26 @@ points to. The fork's changes:
   a time costs about 20 ms instead of outlasting the download deadline.
   When neither tag is found in the first 1 MB, as with UTF-16 pages, the
   download stops there and that leading 1 MB is parsed instead;
-* the head is then read in one streaming pass that builds nothing: each
-  `<meta>` is read as it is tokenized and forgotten, and only the first
-  `<title>`'s text is kept, as raw text with character references, the way
-  browsers read it (markup inside a title is part of the title). Its
-  character references are decoded exactly once: by the script on Python
-  3.11 to 3.13, and by `html.parser` itself from 3.14, which reads `<title>`
-  the same way. A tree
-  builder held every element, and a head of 333,000 `<a>` tags inside a
-  `<title>` cost about 190 MB of memory in the posting process. A start tag
-  longer than 64 KiB (65,536 characters), which no real page writes, ends the head where it
+* the head is then read in one streaming pass that builds nothing: non-`<meta>`
+  start tags skip `html.parser`'s attribute extraction and unescaping, each
+  `<meta>` is read as it is tokenized and forgotten, only the first `<title>`'s
+  text is kept (capped at 12,040 raw characters) as raw text with character
+  references the way browsers read it (markup inside a title is part of the
+  title), and link-card parsing stops as soon as `og:title`, `og:description`,
+  and `og:image` `property=` tags have all been captured. Its character
+  references are decoded exactly once: by the script on Python 3.11 to 3.13,
+  and by `html.parser` itself from 3.14, which reads `<title>` the same way. A tree builder held every
+  element, and a head of 333,000 `<a>` tags inside a `<title>` cost about
+  190 MB of memory in the posting process. A start tag longer than 64 KiB
+  (65,536 characters), which no real page writes, ends the head where it
   starts: `html.parser`'s regex for a tag's end holds about 200 bytes per
-  attribute until it finishes, so the end is found one attribute at a time
-  instead, in constant memory, and the scan gives up past that length;
+  attribute until it finishes, so ordinary start tags use a zero-backtracking
+  possessive regex fast path and unusual ones fall back to scanning one
+  attribute at a time — both in constant memory, giving up past that length;
 * the thumbnail download is capped at 1 MB, which is also the lexicon's
-  `maxSize` for `app.bsky.embed.external` thumbnails;
+  `maxSize` for `app.bsky.embed.external` thumbnails. If installed Pillow is
+  older than `13.0.0`, the script emits a one-time warning before decoding
+  an untrusted remote `og:image`;
 * `og:` properties are matched case-insensitively, since real pages do emit
   `property="OG:Title"`, and their values are trimmed, so an `og:image`
   padded with newlines still loads and a blank `og:title` falls back to
@@ -680,15 +724,17 @@ classifications. So `64:ff9b::169.254.169.254` is refused as
 the cloud-metadata address it really is, while `64:ff9b::8.8.8.8` is allowed,
 which is what lets the script keep working on IPv6-only networks where DNS64
 synthesizes every answer into that prefix. The deprecated 6to4
-(`2002::/16`) and Teredo (`2001::/32`) prefixes are refused by an explicit
-prefix check, because older Python releases classify some 6to4 addresses as
-global. The local-use translation prefix `64:ff9b:1::/48` is refused too, and
-an ISATAP address (`…:5efe:a.b.c.d`) is judged by the IPv4 address it
-carries. Several other special-purpose ranges are refused by prefix for the
-same reason, so every supported Python release gives the same answer:
-`192.0.0.0/24`, the deprecated 6to4 relay anycast `192.88.99.0/24`, `198.18.0.0/15`, `100::/64`, `2001:2::/48`, `2001:10::/28`,
-ORCHIDv2 `2001:20::/28` and DRIP `2001:30::/28` (identifiers rather than
-locators, which Python 3.13 counts as global), `3fff::/20` and `5f00::/16`,
+(`2002::/16`) prefix and the IANA IPv6 IETF Protocol Assignments block
+(`2001::/23` — covering Teredo `2001::/32`, local/anycast PCP/TURN/SRP
+`2001:1::/32`, benchmarking `2001:2::/48`, AMT `2001:3::/32`, ORCHID/ORCHIDv2
+`2001:10::/28` and `2001:20::/28`, and DRIP `2001:30::/28`) are refused by
+explicit prefix checks, because Python releases classify several of those
+ranges inconsistently or as global. The local-use translation prefix
+`64:ff9b:1::/48` is refused too, and an ISATAP address (`…:5efe:a.b.c.d`) is
+judged by the IPv4 address it carries. Several other special-purpose ranges are
+refused by prefix for the same reason, so every supported Python release gives
+the same answer: `192.0.0.0/24`, the deprecated 6to4 relay anycast
+`192.88.99.0/24`, `198.18.0.0/15`, `100::/64`, `3fff::/20` and `5f00::/16`,
 and the IPv4-mapped and IPv4-translated forms `::ffff:0:0/96` and
 `::ffff:0:0:0/96` (a DNS answer in mapped form is converted to plain IPv4
 first, and checked as that).
@@ -736,13 +782,15 @@ instead of four.
 
 Internationalized hostnames are converted to their A-label with the same
 IDNA2008/UTS46 encoding everywhere: for DNS resolution, for SNI and the
-certificate check, and for the `Host` header. Handing the raw Unicode name to `socket.getaddrinfo` would
-encode it with CPython's IDNA2003 codec, which disagrees with the IDNA2008 /
-UTS46 encoding used everywhere else for labels containing (for example) `ß`
-— resolving one name while authenticating another. A trailing root dot
-(`https://example.com./`) is kept for DNS but dropped from the name the
-pinned adapter hands urllib3: urllib3 strips it from SNI but not from the name
-it matches the certificate against, and no certificate names `example.com.`.
+certificate check, and for the `Host` header. Handing the raw Unicode name to
+`socket.getaddrinfo` would encode it with CPython's IDNA2003 codec, which
+disagrees with the IDNA2008 / UTS46 encoding used everywhere else for labels
+containing (for example) `ß` — resolving one name while authenticating
+another. A trailing root dot (`https://example.com./`) is kept for DNS but
+dropped from the `Host` header and the name the pinned adapter hands urllib3
+(urllib3 strips it from SNI but not from the name it matches the certificate
+against, and no certificate names `example.com.`), and an explicit default
+port (`:80` or `:443`) is omitted from `Host`.
 
 Every URL is limited to 8,192 characters and every hostname, ASCII or not, to
 the 253 characters of the longest DNS name, before it is resolved, encoded,
@@ -751,14 +799,15 @@ or logged. A page's `og:image` URL or redirect target is attacker-chosen: an
 warning in full.
 
 **Redirect discipline.** Redirects are never followed automatically. Each
-hop (at most 3) is re-validated from scratch — scheme, host, public address —
+hop (at most 3) is revalidated from scratch — scheme, host, public address —
 and HTTPS-to-HTTP downgrades are refused. Only 301, 302, 303, 307 and 308 are
 followed; any other 3xx (300, 304, or the deprecated 305 Use Proxy, which must
-never be followed) fails the download with its status. Credential-bearing API requests
-refuse redirects entirely. A private Session subclass also suppresses Requests'
-implicit preparation of the next redirect request: even with redirects disabled,
-that preparation would otherwise buffer the redirect body before the script
-could enforce its size limit. Redirect responses are closed unread.
+never be followed) fails the download with its status. Credential-bearing API
+requests refuse redirects entirely. A private Session subclass also suppresses
+Requests' implicit preparation of the next redirect request: even with
+redirects disabled, that preparation would otherwise buffer the redirect body
+before the script could enforce its size limit. Redirect responses are closed
+unread.
 
 **Deadlines everywhere, and one request per Session at a time.** Every network
 operation runs under a wall-clock deadline that covers DNS resolution,
@@ -772,19 +821,22 @@ which a hostile page is free to serve. Parsing only the page's head (at most
 1 MB) keeps real pages far inside the budget, and the head is read in the one
 streaming pass described above, which builds no tree and keeps nothing but
 the metadata it is after. A head stuffed with a million bytes of junk tags
-therefore costs about two seconds and no more memory than the head itself,
+therefore costs about half a second and no more memory than the head itself,
 and the budget still bounds how long posting waits for metadata. A page
 that exceeds the parse budget loses its card metadata; the URL remains in the
 post.
 
-The budget bounds how long posting waits, not the parse itself. A parse that
-overruns is *abandoned*, not terminated: its thread keeps running, using CPU
-and memory, while posting continues, and finishes on its own (its input is at
-most 1 MB). Image decoding is different: that runs in a separate process,
-which is killed and reaped when it overruns.
+The HTML tokenizer itself checks the deadline cooperatively (every 1,024
+parser callbacks) during both head boundary detection and card metadata
+extraction, raising `DeadlineExceeded` so pathological markup stops promptly
+instead of running through the entire 1 MB head. The daemon-thread deadline
+wrapper still guards non-interruptible steps (such as a statistical charset
+guess), abandoning the thread if a single call outruns the budget so posting
+never waits past five seconds. Image decoding is different: that runs in a
+separate process, which is forcibly killed and reaped when it overruns.
 
 This has a consequence worth spelling out. A blocking call that blows its
-deadline is *abandoned* in a daemon thread rather than cancelled — Python
+deadline is *abandoned* in a daemon thread rather than canceled — Python
 cannot cancel a thread parked in a socket read. That worker keeps running,
 still holding the `requests.Session` it was handed. So a Session serves one
 request at a time and is handed to the worker if that request is abandoned:
@@ -806,8 +858,13 @@ seconds is closed rather than reused, because a server may drop an idle
 keep-alive connection (Node.js does after five seconds) and a POST sent into a
 connection that just closed would fail. These Sessions store no cookies. The
 idle set is closed when the run ends, after logout, which itself reuses the
-connection `createRecord` just used. Downloads from the pages a post links to
-never share Sessions: each still gets its own, pinned to a validated address.
+connection `createRecord` just used. The same pool recycles up to eight idle
+daemon worker threads for deadline-bounded operations during the run (never
+returning abandoned workers) and stops them on cleanup, and coalesces duplicate
+`resolveHandle` and `getRecord` lookups so a handle or post referenced more
+than once is fetched once per run. Downloads from the
+pages a post links to never share Sessions: each still gets its own, pinned
+to a validated address.
 
 This lets failures in optional work degrade gracefully. A `resolveHandle`
 timeout leaves that mention as plain text; a thumbnail upload timeout omits
@@ -835,8 +892,8 @@ broken response, a success response that is not a JSON record reference
 naming the requested repo, collection, and key, or a 5xx from a gateway in
 front of the PDS leaves the outcome uncertain: the PDS may have committed the
 post before its response was lost. Because the script chose the record key, it
-can find out. It looks the key up with `com.atproto.repo.getRecord`; if the post exists, that is the
-result. If not, it retries once with the *same* key. A key can hold only one
+can find out. It looks the key up with `com.atproto.repo.getRecord`; if the
+post exists, that is the result. If not, it retries once with the *same* key. A key can hold only one
 record, so even if the first attempt lands late, one of the two writes is
 rejected and a second lookup finds the other: at most one post is ever
 created. A definite 4xx rejection of the first attempt is reported as-is,
@@ -864,7 +921,9 @@ before reading them. Requests use
 `Accept-Encoding: identity`, but gzip/x-gzip and deflate responses are supported
 with the patched decoder. Other codings, including optional Brotli backends,
 are refused. A declared `Content-Length` is an early size check only for
-unencoded bodies, since otherwise it measures compressed data.
+unencoded full-body reads (not compressed responses, where it measures
+compressed bytes, and not link-card HTML fetches, which stream only the
+`<head>`).
 
 **Nothing remote is printed raw.** Error text from the network reaches your
 terminal on several paths — an XRPC error body, a refused response header, a
@@ -884,28 +943,93 @@ The `Error:` line itself is always a single line: a line break inside an
 image decoder's message, a file name, or anything a server sent shows up as
 `\x0a` and cannot print a fake prompt. Only the script's own text goes on
 lines of its own: the remedy hint under a login failure, and the guidance
-after a missing-credentials or missing-content error. URI errors
-quote only the scheme, host and any explicit port of a web link, never its user name, password
-or path, and a URI over 8,192 characters is refused without quoting any of
-it. That includes the reply root taken from a parent post, which anyone could
-have written. AT URIs, which are ASCII identifiers, are still quoted in full.
+after a missing-credentials or missing-content error. URI errors quote only
+the scheme, host and any explicit port of a web link, never its user name,
+password or path, and a URI over 8,192 characters is refused without quoting
+any of it. That includes the reply root taken from a parent post, which anyone
+could have written. Invalid AT URIs likewise have any authority credentials
+before `@` removed, any `?…` or `#…` tail redacted, and their rendered text
+(along with invalid NSIDs and record keys) capped at 300 characters.
 
 None of this changes what gets posted — it changes what a hostile web page,
 or a hostile PDS, can do to the machine running the script.
 
 ## Putting It All Together
 
-The complete script is a single file, `create_bsky_post.py`. Run
-`--help` for the full option list. On success the script prints the new
-post's `uri` and `cid` as JSON, after checking that they name the record it
-asked for. `--verbose` prints the complete pending
-record before it is sent and the server's error response to a failed
-`createRecord`, as compact JSON cut at 64 KiB, with a note of how many
-characters were left out (indenting arbitrarily nested JSON multiplies its
-size); a body that could not be read within the response limits prints
-`<error body could not be read>`. It is the quickest way to see the facets and embeds this post has been
-describing. It is not a dry run: the post is still published, so try it with
-text you are happy to post:
+The complete script is a single file, `create_bsky_post.py`. Run `--help` for
+the full option list.
+
+Before publishing, the script prints `Creating post:` to stderr with a blank
+line before and after it. On success it prints the new post's `uri` and `cid` as JSON to stdout,
+after checking that they name the record it asked for. Image posts then print
+public original-image download links in attachment order, including when images
+accompany a quoted post. These `com.atproto.sync.getBlob` links retrieve the
+uploaded bytes with metadata intact; CDN copies, including `@jpg` URLs, may be
+recompressed and stripped. Image-post stdout is therefore JSON followed by
+download instructions, not a single JSON document. When `createSession`
+includes a DID document whose `#atproto_pds` service endpoint is a valid public
+HTTPS origin on port 443, the links use that PDS; otherwise they fall back to
+the configured upload service. Keep the post available so its original blobs
+remain downloadable.
+
+After each URL, the script prints `Alternative download option using curl:`,
+a blank line, and a ready-to-copy command. Its output filename has a random
+eight-digit suffix, such as `image_69128425.jpg`. The extension (`.jpg`,
+`.png`, `.webp`, or `.gif`) comes from the image format validated from the
+uploaded bytes, not the input filename. These commands are printed only;
+the script does not run them or append them to the published post.
+
+For one image with `--original-link-in-post`, the download output is:
+
+```text
+Important: Use the following URL to download the image from Bluesky (This link will also appear in the image post text on Bluesky):
+
+<original-image URL>
+
+Alternative download option using curl:
+
+curl --fail --location '<original-image URL>' --output image_69128425.jpg
+
+```
+
+The URL above is a placeholder for the complete link printed by the script.
+Without `--original-link-in-post`, the parenthetical about appearing in post
+text is omitted; the download URLs and curl commands are still printed.
+The post CID in the JSON identifies the record, not the image.
+
+Two flags can also publish those download links with the post (both require
+`--image`; guaranteed-oversized inputs are rejected before image decoding,
+login, or uploads, and borderline lengths are re-checked against the exact URLs
+before `createRecord`):
+
+* `--original-link-in-alt` appends `Original image with embedded data:`, a
+  newline, and the image's download URL to each attachment's alt text (preceded
+  by a blank line when `--alt-text` is non-empty). Combined alt text exceeding
+  2,000 characters stops with an error; shorten `--alt-text` or omit the
+  option. Viewers can copy the links from the published alt text; client
+  support determines whether they are clickable.
+* `--original-link-in-post` preserves any non-empty post text and facets, adds
+  a blank line when text is present, and appends
+  `Use the following link to download this JPG image: <url>` with an explicit
+  clickable link facet. The label is `JPG`, `PNG`, `Webp`, or `GIF`, based on
+  the validated image contents rather than its filename. Because each
+  `getBlob` line is over 160 characters on
+  its own, `--original-link-in-post` fits **at most one image** within the
+  300-grapheme and 3,000-byte limits (multi-image posts with this flag are
+  rejected up front; use `--original-link-in-alt` instead). Bytes and a strict
+  UAX #29 grapheme lower bound (exact on ASCII) are checked locally, while
+  exact Unicode grapheme counting near 300 is left to the PDS.
+
+`--verbose` prints the complete pending record before it is sent and the
+server's error response to a failed `createRecord` to stderr, as compact JSON
+cut at 64 KiB, with a count of omitted characters or `… (truncated)` once the
+omitted output exceeds 256 KiB (indenting arbitrarily nested JSON multiplies
+its size; non-JSON error bodies are capped at 64 KiB + 1 byte before
+decoding). A body that could not be read within the response limits prints
+`<error body could not be read>`, and an unserializable or excessively nested
+one prints `<error body too deeply nested to print>`. It is the quickest way
+to see the facets and embeds this post has been describing. It is not a dry
+run: the post is still published, so try it with text you are happy to post:
 
 ```bash
 python3 create_bsky_post.py "Testing my posting script #greetings" --verbose
@@ -913,28 +1037,35 @@ python3 create_bsky_post.py "Testing my posting script #greetings" --verbose
 
 It also ships with a test suite, `test_create_bsky_post.py`, covering:
 
-* the facet parsers, including ASCII-only handle matching;
-* URI and CID validation;
+* the facet parsers, including ASCII-only handle matching and Unicode URL
+  punctuation/bracket trimming;
+* URI and CID validation (both DAG-CBOR record CIDs and raw SHA-256 blob CIDs);
 * SSRF checks (including NAT64-translated, 6to4/Teredo and ISATAP addresses,
   special-purpose ranges under any Python release's classification, IPv6
   zones, and default-port-only fetches) and IDN resolution;
 * redirect handling and limits, unread redirect bodies, and response size,
   content-encoding, and real compressed-response allocation limits;
 * deeply nested JSON responses;
-* image file safety, bounded batch image decoding, and EXIF display
-  dimensions;
+* image file safety, parent-process PNG/WebP/GIF preflight, bounded batch
+  image decoding (including `RLIMIT_NOFILE` and isolated working and script
+  directories), old-Pillow warnings, EXIF display dimensions, and `getBlob`
+  original-image download links (`--original-link-in-alt`,
+  `--original-link-in-post`, and `didDoc` `#atproto_pds` origin checks);
 * login, logout, and error reporting, including terminal-safe rendering of
-  server-supplied text (bidi controls and line separators included),
-  single-line error messages, and redacted, length-capped URI errors;
-* the link-card parse budget, head-only parsing, deeply nested titles, and the
-  card and thumbnail degradation paths;
-* concurrent mention resolution, concurrent post assembly and image uploads,
-  and cleanup by abandoned workers;
+  server-supplied text and warnings (bidi controls and line separators
+  included), single-line error messages, bounded `--verbose` error
+  serialization, and redacted, length-capped URI errors;
+* cooperative HTML parse deadlines, head-only parsing with single-pass
+  `<meta charset>` capture and early Open Graph completion, deeply nested
+  titles, and the card and thumbnail degradation paths;
+* concurrent mention resolution, coalesced `resolveHandle`/`getRecord`
+  lookups, concurrent post assembly and image uploads, and cleanup by
+  abandoned workers;
 * the settling of an ambiguous `createRecord`, including unusable success
   responses and mismatched record references:
 
 ```bash
-python3 create_bsky_post.py --self-test   # or: python3 test_create_bsky_post.py
+python3 create_bsky_post.py --self-test   # (--test also works; or: python3 test_create_bsky_post.py)
 ```
 
 The Python excerpts in this post are checked against the script by
