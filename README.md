@@ -32,17 +32,17 @@ Embedded data size limits for the platforms using the default APP2/ICC Profile S
 
 The two platform exceptions to the default segment storage method are ***Reddit*** and ***X-Twitter***. Both have their own conceal mode, and neither of those modes uses metadata segments at all: ***-r*** and ***-x*** carry the payload in the ***JPG*** image's DCT coefficients instead.
 
-***Reddit*** re-encodes uploaded images and discards the metadata segments the default mode relies on, so ***-r*** is the only mode that works there. ***X-Twitter*** does preserve a single, small ICC segment, so the default mode still works on that platform, but only for a tiny payload (~10 KiB).
+***Reddit*** re-encodes uploaded images and discards the metadata segments the default mode relies on, so ***-r*** is the only mode that works on ***Reddit***. ***X-Twitter*** does preserve a single, small ICC segment, so the default mode still works on that platform, but only for a tiny payload (~10 KiB).
 
 For the ***Reddit*** conceal mode (***-r***), we use the [***QIM steganography method***](https://ieeexplore.ieee.org/document/923725) (*JPEG DCT-domain Quantization Index Modulation*), as this is the only storage method that currently works for ***Reddit***. The cover is transcoded to baseline Q75 4:2:0 and the payload is carried in its luminance DCT blocks.
 
 To maximise storage capacity for the ***Reddit*** platform, use a cover image with large dimensions: **2048x2048**, **4096x4096**, **8192x8192 (max)**, etc.
 
-Quality of the cover image is not important for this method and should be kept basic for the largest dimensions to help minimise cover image file size. This steganography method is also compatible for posting on Mastodon, as long as the output image does not exceed 16 MiB and has no more than 8.3 megapixels (3840x2160 worth of pixels, in any shape: 2160x3840 and 2880x2880 also pass).
+Quality of the cover image is not important for this method and should be kept basic for the largest dimensions to help minimise cover image file size. This steganography method is also compatible for posting on ***Mastodon*** and ***Bluesky***. For ***Mastodon*** the output image must not exceed **16 MiB** and have no more than 8.3 megapixels (3840x2160 worth of pixels, in any shape: 2160x3840 and 2880x2880 also pass). For ***Bluesky*** the output image size must not exceed **2,000,000 Bytes** (**~1.9MiB**)
 
 While the ***X-Twitter*** platform can use the default method provided by ***jdvrif***, where data is concealed within APP2/ICC segments, ***X-Twitter*** limits this to a single ICC segment with a maximum size of just **~10 KiB**.
 
-To potentially carry more than that **~10 KiB**, use the ***X-Twitter*** platform conceal mode (***-x***). It abandons metadata segments entirely — nothing is written to an ICC profile — and instead uses adaptive [***J-UNIWARD***](https://doi.org/10.1186/1687-417X-2014-1) distortion costs with [***Syndrome-Trellis Coding (STC)***](https://doi.org/10.1109/TIFS.2011.2134094). The cover is prepared as progressive YCbCr 4:2:0 at its source-derived quality (capped at **Q97**): existing YCbCr 4:2:0 covers at Q97 or below stay in the DCT coefficient domain, while other layouts or higher qualities are transcoded.
+To potentially carry more than that **~10 KiB**, use the ***X-Twitter*** platform conceal mode (***-x***). It abandons metadata segments entirely — nothing is written to an ICC profile — and instead uses adaptive [***J-UNIWARD***](https://doi.org/10.1186/1687-417X-2014-1) distortion costs with [***Syndrome-Trellis Coding (STC)***](https://doi.org/10.1109/TIFS.2011.2134094). The cover is prepared as progressive YCbCr 4:2:0 at its source-derived quality (capped at **Q97**): existing YCbCr 4:2:0 covers at Q97 or below stay in the DCT coefficient domain, while other layouts or higher qualities are transcoded. This method is also compatible for posting on ***Bluesky*** as long as the output image does not exceed **2,000,000** (**~1.9MiB**).
 
 To maximise storage capacity for the ***X-Twitter*** platform, use a high-quality/detailed cover image with large dimensions: **1024x1024**, **2048x2048**, **4096x4096 (max)**, etc.
 
@@ -176,13 +176,13 @@ Requirements for the secret data file:
 >
 > Use `--original-link-in-post` to include a clickable original-image download link in the post body, or `--original-link-in-alt` to include it in the image's alt text. See [Posting and downloading Bluesky images](#posting-and-downloading-bluesky-images).
 
-_Posting size limit measured by the **combined** embedded output size (**optimised cover image + ICC framing + encrypted stored payload**)_:
+_Posting size limit measured by the **combined** embedded output image size (**optimised cover image + ICC framing + encrypted stored payload**)_:
 
-● ***Flickr*** (**200 MiB**), ***ImgPile*** (**100 MiB**), ***ImgBB*** (**32 MiB**), ***PostImage*** (**32 MiB**), ***Pixelfed*** (**15 MiB**).
+● ***Flickr*** (**200 MiB**), ***ImgPile*** (**100 MiB**), ***ImgBB*** (**32 MiB**), ***PostImage*** (**32 MiB**), ***Pixelfed*** (**15 MiB**), ***Bluesky*** (**2,000,000 Bytes** (**1.9MiB**)).
 
 _Size limit governed primarily by the **embedded ICC segment budget** (including the ~851-byte ICC header and encryption framing)_:
 
-● ***Mastodon*** (**~6 MiB** across up to 100 ICC segments; 16 MiB total image cap), ***Tumblr*** (**~64 KiB** first ICC segment), ***X-Twitter*** (**~10 KiB** first ICC segment / default method; 5 MiB total image cap).
+● ***Mastodon*** (**~6 MiB** - up to 100 ICC segments; **16 MiB** total upload image size), ***Tumblr*** (**~64 KiB** single ICC segment), ***X-Twitter*** (**~10 KiB** single ICC segment / default method; 5 MiB total image cap).
 
 For example, with ***Mastodon***, if your optimised cover image is **1 MiB** you can still embed a payload up to the **~6 MiB** segment limit.
 
