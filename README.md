@@ -48,7 +48,11 @@ This steganography method is also compatible for posting on ***Mastodon*** and *
 
 While the ***X-Twitter*** platform can use the default method provided by ***jdvrif***, where data is concealed within APP2/ICC segments, ***X-Twitter*** limits this to a single ICC segment with a maximum size of just **~10 KiB**.
 
-To potentially carry more than that **~10 KiB**, use the ***X-Twitter*** platform conceal mode (***-x***). It abandons metadata segments entirely — nothing is written to an ICC profile — and instead uses adaptive [***J-UNIWARD***](https://doi.org/10.1186/1687-417X-2014-1) distortion costs with [***Syndrome-Trellis Coding (STC)***](https://doi.org/10.1109/TIFS.2011.2134094). The cover is prepared as progressive YCbCr 4:2:0 at its source-derived quality (capped at **Q97**): existing YCbCr 4:2:0 covers at Q97 or below stay in the DCT coefficient domain, while other layouts or higher qualities are transcoded. This method is also compatible for posting on ***Bluesky*** as long as the output image does not exceed **2,000,000** (**~1.9MiB**).
+To potentially carry more than **~10 KiB**, use the ***X-Twitter*** platform conceal mode (***-x***). It abandons metadata segments entirely — nothing is written to an ICC profile — and instead uses adaptive [***J-UNIWARD***](https://doi.org/10.1186/1687-417X-2014-1) distortion costs with [***Syndrome-Trellis Coding (STC)***](https://doi.org/10.1109/TIFS.2011.2134094).  
+
+The cover is prepared as progressive YCbCr 4:2:0 at its source-derived quality (capped at **Q97**): existing YCbCr 4:2:0 covers at Q97 or below stay in the DCT coefficient domain, while other layouts or higher qualities are transcoded.  
+
+This method is also compatible for posting on ***Bluesky*** as long as the output image does not exceed **2,000,000** (**~1.9MiB**).
 
 To maximise storage capacity for the ***X-Twitter*** platform, use a high-quality/detailed cover image with large dimensions: **1024x1024**, **2048x2048**, **4096x4096 (max)**, etc.
 
