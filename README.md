@@ -129,8 +129,7 @@ Platform compatibility for output image:-
  ✓ Flickr
  ✓ Bluesky
 
-You must use the "create_bsky_post.py" script (found in the repo src/bsky folder)
-to post the image to Bluesky.
+You must use the "create_bsky_post.py" script (found in the repo src/bsky folder) to post the image to Bluesky.
 
 Recovery KEY: [***Jgoe-TsV4-hWLD-SMP9-PJt7-nPTd***]
 
