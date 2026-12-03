@@ -34,13 +34,17 @@ For compatibility reasons, posting an image to the ***Bluesky*** platform requir
 
 The two platform exceptions to the default segment storage method are ***Reddit*** and ***X-Twitter***. Both have their own conceal mode, and neither of those modes uses metadata segments at all: ***-r*** and ***-x*** carry the payload in the ***JPG*** image's DCT coefficients instead.
 
-***Reddit*** re-encodes uploaded images and discards the metadata segments the default mode relies on, so ***-r*** is the only mode that works on ***Reddit***. ***X-Twitter*** does preserve a single, small ICC segment, so the default mode still works on that platform, but only for a tiny payload (~10 KiB).
+***Reddit*** re-encodes uploaded images and discards the metadata segments the default mode relies on, so ***-r*** is the only mode that works on ***Reddit***.  
+
+***X-Twitter*** does preserve a single, small ICC segment, so the default mode still works on that platform, but only for a tiny payload (~10 KiB).
 
 For the ***Reddit*** conceal mode (***-r***), we use the [***QIM steganography method***](https://ieeexplore.ieee.org/document/923725) (*JPEG DCT-domain Quantization Index Modulation*), as this is the only storage method that currently works for ***Reddit***. The cover is transcoded to baseline Q75 4:2:0 and the payload is carried in its luminance DCT blocks.
 
 To maximise storage capacity for the ***Reddit*** platform, use a cover image with large dimensions: **2048x2048**, **4096x4096**, **8192x8192 (max)**, etc.
 
-Quality of the cover image is not important for this method and should be kept basic for the largest dimensions to help minimise cover image file size. This steganography method is also compatible for posting on ***Mastodon*** and ***Bluesky***. For ***Mastodon*** the output image must not exceed **16 MiB** and have no more than 8.3 megapixels (3840x2160 worth of pixels, in any shape: 2160x3840 and 2880x2880 also pass). For ***Bluesky*** the output image size must not exceed **2,000,000 Bytes** (**~1.9MiB**)
+Quality of the cover image is not important for this method and should be kept basic for the largest dimensions to help minimise cover image file size.  
+
+This steganography method is also compatible for posting on ***Mastodon*** and ***Bluesky***. For ***Mastodon*** the output image must not exceed **16 MiB** and have no more than 8.3 megapixels (3840x2160 worth of pixels, in any shape: 2160x3840 and 2880x2880 also pass). For ***Bluesky*** the output image size must not exceed **2,000,000 Bytes** (**~1.9MiB**)
 
 While the ***X-Twitter*** platform can use the default method provided by ***jdvrif***, where data is concealed within APP2/ICC segments, ***X-Twitter*** limits this to a single ICC segment with a maximum size of just **~10 KiB**.
 
