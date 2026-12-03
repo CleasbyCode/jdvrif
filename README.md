@@ -25,7 +25,7 @@ Unlike the common [***LSB***](https://ctf101.org/forensics/what-is-stegonagraphy
 | :---: | :---: | :---: |
 | *(no option)* | APP2/ICC Profile Segments | X-Twitter, Tumblr, Mastodon,<br>Pixelfed, PostImage, ImgBB,<br>ImgPile, Flickr |
 | ***-b*** | Framed EXIF / Photoshop / XMP Segments | ***Bluesky*** only |
-| ***-r*** | JPEG DCT Coefficients (***QIM***) | ***Reddit***, ***\*Mastodon*** and ***\*\*Bluesky***<br>*\*(output image ≤ 16 MiB and ≤ 8.3 megapixels)*<br>*\*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
+| ***-r*** | JPEG DCT Coefficients (***QIM***) | ***Reddit***, ***\*Mastodon*** & ***\*\*Bluesky***<br>*\*(output image ≤ 16 MiB and ≤ 8.3 megapixels)*<br>*\*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
 | ***-x*** | JPEG DCT Coefficients (***J-UNIWARD/STC***) | ***X-Twitter*** only |
 
 The two platform exceptions to the default segment storage method are ***Reddit*** and ***X-Twitter***. Both have their own conceal mode, and neither of those modes uses metadata segments at all: ***-r*** and ***-x*** carry the payload in the ***JPG*** image's DCT coefficients instead.
