@@ -329,8 +329,8 @@ The script uses the account's PDS endpoint from the login's DID document when av
 To recover the data, open the supplied link and save the original image, or download it with `curl` (replace `ORIGINAL_IMAGE_URL` with the complete link and keep the quotes):
 
 ```console
-$ curl --fail --location 'ORIGINAL_IMAGE_URL' --output downloaded.jpg
-$ jdvrif recover downloaded.jpg
+$ curl --fail --location 'ORIGINAL_IMAGE_URL' --output image_69128425.jpg
+$ jdvrif recover image_69128425.jpg
 ```
 
 No Bluesky login is required for the public download. If the browser saves the file under its CID **without an extension**, current `jdvrif recover` accepts that filename directly; there is no need to rename it. Enter the recovery KEY from the original conceal operation when prompted.
