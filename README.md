@@ -192,7 +192,7 @@ Requirements for the secret data file:
 
 _Posting size limit measured by the **combined** embedded output image size (**optimised cover image + ICC framing + encrypted stored payload**)_:
 
-● ***Flickr*** (**200 MiB**), ***ImgPile*** (**100 MiB**), ***ImgBB*** (**32 MiB**), ***PostImage*** (**32 MiB**), ***Pixelfed*** (**15 MiB**), ***Bluesky*** (**2,000,000 Bytes** (**1.9MiB**)).
+● ***Flickr*** (**200 MiB**), ***ImgPile*** (**100 MiB**), ***ImgBB*** (**32 MiB**), ***PostImage*** (**32 MiB**), ***Pixelfed*** (**15 MiB**), ***Bluesky*** (**2,000,000 Bytes** (**~1.9MiB**)).
 
 _Size limit governed primarily by the **embedded ICC segment budget** (including the ~851-byte ICC header and encryption framing)_:
 
