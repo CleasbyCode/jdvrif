@@ -28,6 +28,8 @@ Unlike the common [***LSB***](https://ctf101.org/forensics/what-is-stegonagraphy
 | ***-r*** | JPEG DCT Coefficients (***QIM***) | ***Reddit***, ***\*Mastodon*** & ***\*\*Bluesky***<br>*\*(output image ≤ 16 MiB and ≤ 8.3 megapixels)*<br>*\*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
 | ***-x*** | JPEG DCT Coefficients (***J-UNIWARD/STC***) | ***X-Twitter*** only |
 
+For compatibility reasons, posting an image to the ***Bluesky*** platform requires the ***create_bsky_post.py*** script, found in the ***src/bsky*** folder of this repo. There is more information about the use of this script later in this readme.
+
 The two platform exceptions to the default segment storage method are ***Reddit*** and ***X-Twitter***. Both have their own conceal mode, and neither of those modes uses metadata segments at all: ***-r*** and ***-x*** carry the payload in the ***JPG*** image's DCT coefficients instead.
 
 ***Reddit*** re-encodes uploaded images and discards the metadata segments the default mode relies on, so ***-r*** is the only mode that works there. ***X-Twitter*** does preserve a single, small ICC segment, so the default mode still works on that platform, but only for a tiny payload (~10 KiB).
