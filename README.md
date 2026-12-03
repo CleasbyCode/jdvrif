@@ -21,12 +21,12 @@ An experimental ***Rust*** port [***jdvrif-rs***](https://github.com/CleasbyCode
 
 Unlike the common [***LSB***](https://ctf101.org/forensics/what-is-stegonagraphy/) (*Least Significant Bit*) steganography method of concealing data within the pixels of a cover image, ***jdvrif*** mostly hides data within ***application segments*** of a ***JPG*** image (ICC, EXIF, XMP, etc.).
 
-| Conceal&nbsp;Mode | Storage Method | Compatible Platforms |
+| &nbsp;&nbsp;Conceal&nbsp;Mode&nbsp;&nbsp; | &nbsp;&nbsp;Storage Method&nbsp;&nbsp; | &nbsp;&nbsp;Compatible Platforms&nbsp;&nbsp; |
 | :---: | :---: | :---: |
-| *(default / no option)* | APP2/ICC Profile Segments | ***X-Twitter***, ***Tumblr***, ***Mastodon***,<br>***Pixelfed***, ***PostImage***, ***ImgBB***,<br>***ImgPile***, ***Flickr*** & ***\*Bluesky***<br>*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
-| ***-b*** | Framed EXIF / Photoshop / XMP Segments | ***Bluesky*** only *(Legacy Method)*|
-| ***-r*** | JPEG DCT Coefficients (***QIM***) | ***Reddit***, ***\*Mastodon*** & ***\*\*Bluesky***<br>*\*(output image ≤ 16 MiB and ≤ 8.3 megapixels)*<br>*\*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
-| ***-x*** | JPEG DCT Coefficients (***J-UNIWARD/STC***) | ***X-Twitter*** & ***\*Bluesky***<br>*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])*  |
+| &nbsp;&nbsp;*(default / no option)*&nbsp;&nbsp; | &nbsp;&nbsp;APP2/ICC Profile Segments&nbsp;&nbsp; | &nbsp;&nbsp;***X-Twitter***, ***Tumblr***, ***Mastodon***,<br>***Pixelfed***, ***PostImage***, ***ImgBB***,<br>***ImgPile***, ***Flickr*** & ***\*Bluesky***<br>*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])*&nbsp;&nbsp; |
+| &nbsp;&nbsp;***-b***&nbsp;&nbsp; | &nbsp;&nbsp;Framed EXIF / Photoshop / XMP Segments&nbsp;&nbsp; | &nbsp;&nbsp;***Bluesky*** only *(Legacy Method)*&nbsp;&nbsp; |
+| &nbsp;&nbsp;***-r***&nbsp;&nbsp; | &nbsp;&nbsp;JPEG DCT Coefficients (***QIM***)&nbsp;&nbsp; | &nbsp;&nbsp;***Reddit***, ***\*Mastodon*** & ***\*\*Bluesky***<br>*\*(output image ≤ 16 MiB and ≤ 8.3 megapixels)*<br>*\*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])*&nbsp;&nbsp; |
+| &nbsp;&nbsp;***-x***&nbsp;&nbsp; | &nbsp;&nbsp;JPEG DCT Coefficients (***J-UNIWARD/STC***)&nbsp;&nbsp; | &nbsp;&nbsp;***X-Twitter*** & ***\*Bluesky***<br>*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])*&nbsp;&nbsp; |
 
 Embedded data size limits for the platforms using the default ***APP2/ICC Profile Segments*** storage method can be found in the [Compatible Platforms](#Compatible-Platforms) section.  
 
