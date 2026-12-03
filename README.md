@@ -23,7 +23,7 @@ Unlike the common [***LSB***](https://ctf101.org/forensics/what-is-stegonagraphy
 
 | Conceal&nbsp;Mode | Storage Method | Compatible Platforms |
 | :---: | :---: | :---: |
-| *(default/no option)* | APP2/ICC Profile Segments | ***X-Twitter***, ***Tumblr***, ***Mastodon***,<br>***Pixelfed***, ***PostImage***, ***ImgBB***,<br>***ImgPile***, ***Flickr*** & ***\*Bluesky***<br>*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
+| *(default / no option)* | APP2/ICC Profile Segments | ***X-Twitter***, ***Tumblr***, ***Mastodon***,<br>***Pixelfed***, ***PostImage***, ***ImgBB***,<br>***ImgPile***, ***Flickr*** & ***\*Bluesky***<br>*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
 | ***-b*** | Framed EXIF / Photoshop / XMP Segments | ***Bluesky*** only *(Legacy Method)*|
 | ***-r*** | JPEG DCT Coefficients (***QIM***) | ***Reddit***, ***\*Mastodon*** & ***\*\*Bluesky***<br>*\*(output image ≤ 16 MiB and ≤ 8.3 megapixels)*<br>*\*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])* |
 | ***-x*** | JPEG DCT Coefficients (***J-UNIWARD/STC***) | ***X-Twitter*** & ***\*Bluesky***<br>*\*(output image ≤ 2,000,000 Bytes [~1.9 MiB])*  |
