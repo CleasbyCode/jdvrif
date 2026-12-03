@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 
-"""Standalone security-hardened Bluesky posting helper.
+"""Standalone security-hardened, feature added Bluesky posting helper.
 
-Fork of Bryan Newbold's create_bsky_post.py cookbook script
-(https://github.com/bluesky-social/cookbook/blob/main/python-bsky-post/create_bsky_post.py;
-fork: https://github.com/CleasbyCode/cookbook/blob/main/python-bsky-post/create_bsky_post.py).
+Fork of Bryan Newbold's original create_bsky_post.py cookbook script
+ https://github.com/bluesky-social/cookbook/blob/main/python-bsky-post/create_bsky_post.py
+ https://gist.github.com/bnewbold/ebc172c927b6a64d536bdf46bd5c2925
+ https://bsky.app/profile/bnewbold.net
+
+Fork:
+ https://github.com/CleasbyCode/jdvrif/blob/main/src/bsky/create_bsky_post.py
+ https://github.com/CleasbyCode/cookbook/blob/main/python-bsky-post/create_bsky_post.py
+ https://gist.github.com/CleasbyCode/1eb678ca1fa1975b1c1e20aeec33637e
+ 
 See README.md and posting-via-the-bluesky-api.md for full usage and security notes.
 
 Features: rich-text facets (links, @mentions, #hashtags, $cashtags), replies
 (--reply-to), up to 4 images (--image / --alt-text), link cards (--embed-url),
 quote records (--embed-ref), BCP 47 --lang tags, custom PDS/record service,
 --verbose diagnostics, and built-in --self-test.
+
 Original-image download links can be included as clickable post text
 (--original-link-in-post, one image) or in each image's alt text
 (--original-link-in-alt). Image posts also print download URLs and curl commands.
