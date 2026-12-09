@@ -181,6 +181,87 @@ void forEachLuminanceBlockRow(
     }
 }
 
+[[nodiscard]] bool has16BitQuantEntry(const QuantizationProfile& profile) noexcept {
+    for (const QuantizationTable& table : profile) {
+        for (const unsigned int value : table) {
+            if (value > 255U) return true;
+        }
+    }
+    return false;
+}
+
+void copyComponentPlane(
+    jpeg_decompress_struct& source,
+    jvirt_barray_ptr array,
+    const jpeg_component_info& comp,
+    std::vector<std::int16_t>& out) {
+    const std::uint64_t count =
+        static_cast<std::uint64_t>(comp.width_in_blocks) * comp.height_in_blocks * DCTSIZE2;
+    if (count > std::numeric_limits<std::size_t>::max()) {
+        fail("JPEG coefficient array is too large.");
+    }
+    out.resize(static_cast<std::size_t>(count));
+    for (JDIMENSION block_row = 0; block_row < comp.height_in_blocks; ++block_row) {
+        throwIfSignalCancellationRequested();
+        JBLOCKARRAY row = (*source.mem->access_virt_barray)(
+            reinterpret_cast<j_common_ptr>(&source), array, block_row, 1, FALSE);
+        const std::size_t row_base =
+            static_cast<std::size_t>(block_row) * comp.width_in_blocks * DCTSIZE2;
+        std::memcpy(
+            out.data() + row_base,
+            row[0],
+            static_cast<std::size_t>(comp.width_in_blocks) * DCTSIZE2 * sizeof(std::int16_t));
+    }
+}
+
+void captureChromaPlanes(
+    jpeg_decompress_struct& source,
+    jvirt_barray_ptr* arrays,
+    PreparedChromaPlanes& chroma) {
+    if (source.num_components != 3 || source.jpeg_color_space != JCS_YCbCr) {
+        chroma = {};
+        return;
+    }
+    chroma.data_precision = source.data_precision;
+    chroma.ccir601_sampling = source.CCIR601_sampling != FALSE;
+    chroma.has_quant_table.fill(false);
+    for (int slot = 0; slot < NUM_QUANT_TBLS && slot < static_cast<int>(chroma.quant_tables.size()); ++slot) {
+        const JQUANT_TBL* tbl = source.quant_tbl_ptrs[slot];
+        if (tbl == nullptr) continue;
+        chroma.has_quant_table[static_cast<std::size_t>(slot)] = true;
+        for (std::size_t i = 0; i < 64; ++i) {
+            chroma.quant_tables[static_cast<std::size_t>(slot)][i] =
+                static_cast<std::uint16_t>(tbl->quantval[i]);
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
+        const jpeg_component_info& comp = source.comp_info[c];
+        const int tbl_no = comp.quant_tbl_no;
+        if (tbl_no < 0 || tbl_no >= static_cast<int>(chroma.quant_tables.size())) {
+            fail("JPEG component references an out-of-range quantization table.");
+        }
+        const JQUANT_TBL* latched = comp.quant_table;
+        if (latched != nullptr && !chroma.has_quant_table[static_cast<std::size_t>(tbl_no)]) {
+            chroma.has_quant_table[static_cast<std::size_t>(tbl_no)] = true;
+            for (std::size_t i = 0; i < 64; ++i) {
+                chroma.quant_tables[static_cast<std::size_t>(tbl_no)][i] =
+                    static_cast<std::uint16_t>(latched->quantval[i]);
+            }
+        }
+        chroma.components[static_cast<std::size_t>(c)] = ComponentFrameSpec{
+            .component_id = comp.component_id,
+            .h_samp_factor = comp.h_samp_factor,
+            .v_samp_factor = comp.v_samp_factor,
+            .quant_tbl_no = tbl_no,
+            .width_in_blocks = static_cast<std::uint32_t>(comp.width_in_blocks),
+            .height_in_blocks = static_cast<std::uint32_t>(comp.height_in_blocks),
+        };
+    }
+    copyComponentPlane(source, arrays[1], source.comp_info[1], chroma.cb);
+    copyComponentPlane(source, arrays[2], source.comp_info[2], chroma.cr);
+    chroma.valid = true;
+}
+
 // Reads luminance coefficients from a decompressor that has already run
 // jpeg_read_header() and populated `coefficients.info`. Kept free of
 // destructible stack locals across libjpeg calls so it is safe under the
@@ -188,7 +269,8 @@ void forEachLuminanceBlockRow(
 void readLuminanceCoefficients(
     jpeg_decompress_struct& source,
     CoefficientImage& coefficients,
-    bool cover) {
+    bool cover,
+    PreparedChromaPlanes* chroma_out = nullptr) {
     if (coefficients.info.components < 1) {
         fail("JPEG has no luminance component.");
     }
@@ -276,6 +358,9 @@ void readLuminanceCoefficients(
                 blocks,
                 static_cast<std::size_t>(blocks_wide) * DCTSIZE2 * sizeof(std::int16_t));
         });
+    if (chroma_out != nullptr) {
+        captureChromaPlanes(source, arrays, *chroma_out);
+    }
     jpeg_finish_decompress(&source);
 }
 
@@ -296,10 +381,12 @@ namespace {
 [[nodiscard]] bool tryPrepareFastPath420(
     std::span<const std::uint8_t> jpeg,
     CoefficientImage* coefficients_out,
-    ImageInfo* input_info_out) {
+    ImageInfo* input_info_out,
+    PreparedChromaPlanes* chroma_out) {
     auto error = std::make_unique<jpeg_codec::ErrorManager>();
     auto state = std::make_unique<jpeg_codec::CodecState>();
     auto coefficients = std::make_unique<CoefficientImage>();
+    auto chroma = chroma_out != nullptr ? std::make_unique<PreparedChromaPlanes>() : nullptr;
     jpeg_codec::install(*error);
     jpeg_codec::rejectWarnings(*error);
     if (setjmp(error->jump) != 0) {
@@ -325,28 +412,23 @@ namespace {
         // coefficients also fully decodes the input under the scan limits,
         // reusing this open decompressor without a second header parse.
         coefficients->info = input_info;
-        readLuminanceCoefficients(state->source, *coefficients, /*cover=*/true);
+        readLuminanceCoefficients(state->source, *coefficients, /*cover=*/true, chroma.get());
         state->cleanup();
         coefficients->info.progressive = true;
         if (coefficients_out != nullptr) {
             *coefficients_out = std::move(*coefficients);
+        }
+        if (chroma_out != nullptr) {
+            *chroma_out = std::move(*chroma);
         }
         return true;
     }
     return false;
 }
 
-// No replacement means the fully validated input can be retained as-is.
-std::optional<Bytes> prepareSourceQuality(
+[[nodiscard]] Bytes transcodeSourceQuality420(
     std::span<const std::uint8_t> jpeg,
-    CoefficientImage* coefficients_out,
-    ImageInfo* input_info_out) {
-    throwIfSignalCancellationRequested();
-    jpeg_codec::requireMemorySource(jpeg);
-    if (tryPrepareFastPath420(jpeg, coefficients_out, input_info_out)) {
-        return std::nullopt;
-    }
-
+    bool progressive) {
     // Capture the header tables before progressive decoding can consume later
     // scans. This plain-data object outlives the helper's setjmp frame.
     QuantizationProfile profile;
@@ -358,18 +440,52 @@ std::optional<Bytes> prepareSourceQuality(
         },
         [&](const jpeg_decompress_struct&, jpeg_compress_struct& destination) {
             installQuantizationProfile(destination, profile);
-            destination.optimize_coding = TRUE;
             configureStandardJfif(destination);
-            jpeg_simple_progression(&destination);
+            if (progressive) {
+                destination.optimize_coding = TRUE;
+                jpeg_simple_progression(&destination);
+            } else {
+                // 16-bit DQT entries (> 255) produce extended-sequential (SOF1)
+                // DC categories above static baseline tables, so optimize Huffman
+                // tables only when a 16-bit entry is present.
+                destination.optimize_coding = has16BitQuantEntry(profile) ? TRUE : FALSE;
+            }
         }, "JPEG error while preparing the carrier: ", JDCT_ISLOW);
 }
+
+// No replacement means the fully validated input can be retained as-is.
+std::optional<Bytes> prepareSourceQuality(
+    std::span<const std::uint8_t> jpeg,
+    CoefficientImage* coefficients_out,
+    ImageInfo* input_info_out,
+    PreparedChromaPlanes* chroma_out,
+    bool progressive_fallback) {
+    throwIfSignalCancellationRequested();
+    jpeg_codec::requireMemorySource(jpeg);
+    if (tryPrepareFastPath420(jpeg, coefficients_out, input_info_out, chroma_out)) {
+        return std::nullopt;
+    }
+    return transcodeSourceQuality420(jpeg, progressive_fallback);
+}
 } // namespace
+
+std::optional<Bytes> prepareCarrierSourceQuality(
+    std::span<const std::uint8_t> jpeg,
+    CoefficientImage* coefficients_out,
+    ImageInfo* input_info_out,
+    PreparedChromaPlanes* chroma_out,
+    bool progressive_fallback) {
+    return prepareSourceQuality(
+        jpeg, coefficients_out, input_info_out, chroma_out, progressive_fallback);
+}
 
 Bytes prepareProgressiveSourceQuality(
     std::span<const std::uint8_t> jpeg,
     CoefficientImage* coefficients_out,
-    ImageInfo* input_info_out) {
-    auto replacement = prepareSourceQuality(jpeg, coefficients_out, input_info_out);
+    ImageInfo* input_info_out,
+    PreparedChromaPlanes* chroma_out) {
+    auto replacement = prepareSourceQuality(
+        jpeg, coefficients_out, input_info_out, chroma_out, /*progressive_fallback=*/true);
     if (replacement) return std::move(*replacement);
     return Bytes(jpeg.begin(), jpeg.end());
 }
@@ -377,8 +493,10 @@ Bytes prepareProgressiveSourceQuality(
 Bytes prepareProgressiveSourceQuality(
     Bytes&& jpeg,
     CoefficientImage* coefficients_out,
-    ImageInfo* input_info_out) {
-    auto replacement = prepareSourceQuality(jpeg, coefficients_out, input_info_out);
+    ImageInfo* input_info_out,
+    PreparedChromaPlanes* chroma_out) {
+    auto replacement = prepareSourceQuality(
+        jpeg, coefficients_out, input_info_out, chroma_out, /*progressive_fallback=*/true);
     if (replacement) return std::move(*replacement);
     return std::move(jpeg);
 }
@@ -485,6 +603,27 @@ void idctBlock(const std::int16_t* block,
                 static_cast<std::int32_t>(block[row * 8 + column]) *
                 static_cast<std::int32_t>(quantization[static_cast<std::size_t>(row * 8 + column)])));
         };
+        if ((static_cast<std::uint16_t>(block[1 * 8 + column]) |
+             static_cast<std::uint16_t>(block[2 * 8 + column]) |
+             static_cast<std::uint16_t>(block[3 * 8 + column]) |
+             static_cast<std::uint16_t>(block[4 * 8 + column]) |
+             static_cast<std::uint16_t>(block[5 * 8 + column]) |
+             static_cast<std::uint16_t>(block[6 * 8 + column]) |
+             static_cast<std::uint16_t>(block[7 * 8 + column])) == 0U) {
+            const std::int32_t dc = std::clamp(
+                static_cast<std::int32_t>(
+                    static_cast<std::uint32_t>(dequantized(0)) << kIdctPass1Bits),
+                -32768, 32767);
+            workspace[0 * 8 + column] = dc;
+            workspace[1 * 8 + column] = dc;
+            workspace[2 * 8 + column] = dc;
+            workspace[3 * 8 + column] = dc;
+            workspace[4 * 8 + column] = dc;
+            workspace[5 * 8 + column] = dc;
+            workspace[6 * 8 + column] = dc;
+            workspace[7 * 8 + column] = dc;
+            continue;
+        }
         const IdctPass pass = idctPass(
             dequantized(0), dequantized(1), dequantized(2), dequantized(3),
             dequantized(4), dequantized(5), dequantized(6), dequantized(7));
@@ -502,12 +641,18 @@ void idctBlock(const std::int16_t* block,
     // then level-shifted and limited to a sample.
     for (int row = 0; row < 8; ++row) {
         const std::int32_t* const in = workspace + row * 8;
+        std::uint8_t* const out = samples + row * 8;
+        if ((in[1] | in[2] | in[3] | in[4] | in[5] | in[6] | in[7]) == 0) {
+            const std::uint8_t dc_sample = static_cast<std::uint8_t>(
+                std::clamp(idctDescale(in[0], kIdctPass1Bits + 3), -128, 127) + 128);
+            std::fill_n(out, 8, dc_sample);
+            continue;
+        }
         const IdctPass pass = idctPass(in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7]);
         const int bits = kIdctConstBits + kIdctPass1Bits + 3;
         const auto sample = [&](std::int32_t value) {
             return static_cast<std::uint8_t>(std::clamp(idctDescale(value, bits), -128, 127) + 128);
         };
-        std::uint8_t* const out = samples + row * 8;
         out[0] = sample(wrapAdd(pass.even[0], pass.odd[3]));
         out[7] = sample(wrapSub(pass.even[0], pass.odd[3]));
         out[1] = sample(wrapAdd(pass.even[1], pass.odd[2]));
@@ -559,7 +704,10 @@ std::vector<std::uint8_t> luminanceFromCoefficients(const CoefficientImage& coef
     return pixels;
 }
 
-CoefficientImage readCoefficients(std::span<const std::uint8_t> jpeg, bool cover) {
+CoefficientImage readCoefficients(
+    std::span<const std::uint8_t> jpeg,
+    bool cover,
+    PreparedChromaPlanes* chroma_out) {
     throwIfSignalCancellationRequested();
     jpeg_codec::requireMemorySource(jpeg);
     auto error = std::make_unique<jpeg_codec::ErrorManager>();
@@ -572,6 +720,7 @@ CoefficientImage readCoefficients(std::span<const std::uint8_t> jpeg, bool cover
     // reassigned) keeps it out of longjmp's reach, as CodecState and
     // ErrorManager already are.
     auto coefficients = std::make_unique<CoefficientImage>();
+    auto chroma = chroma_out != nullptr ? std::make_unique<PreparedChromaPlanes>() : nullptr;
     jpeg_codec::install(*error);
     if (cover) jpeg_codec::rejectWarnings(*error);
     if (setjmp(error->jump) != 0) {
@@ -582,8 +731,11 @@ CoefficientImage readCoefficients(std::span<const std::uint8_t> jpeg, bool cover
     jpeg_read_header(&state->source, TRUE);
     coefficients->info = infoFromHeader(state->source);
     validateDimensions(coefficients->info);
-    readLuminanceCoefficients(state->source, *coefficients, cover);
+    readLuminanceCoefficients(state->source, *coefficients, cover, chroma.get());
     state->cleanup();
+    if (chroma_out != nullptr) {
+        *chroma_out = std::move(*chroma);
+    }
     return std::move(*coefficients);
 }
 
@@ -691,6 +843,7 @@ bool withExtractLuminanceParities(
     const std::uint32_t blocks_high = info.y_blocks_high;
     const std::uint64_t row_coeff_stride = static_cast<std::uint64_t>(blocks_wide) * DCTSIZE2;
     const std::uint64_t coefficient_count = row_coeff_stride * blocks_high;
+    const carrier_common::FastU32Divisor blocks_wide_divisor(blocks_wide);
 
     const auto read_parities = [&](std::span<const std::uint32_t> selected_offsets) {
         std::vector<std::uint8_t> bits(selected_offsets.size());
@@ -709,8 +862,8 @@ bool withExtractLuminanceParities(
             if (offset >= coefficient_count) {
                 fail("selected coefficient offset is out of range.");
             }
-            const auto row = static_cast<std::size_t>(offset / row_coeff_stride);
-            ++row_cursor[row + 1U];
+            const std::uint32_t row = blocks_wide_divisor.divide(offset >> 6U);
+            ++row_cursor[static_cast<std::size_t>(row) + 1U];
         }
         for (std::size_t row = 1; row < row_cursor.size(); ++row) {
             row_cursor[row] += row_cursor[row - 1U];
@@ -719,7 +872,7 @@ bool withExtractLuminanceParities(
         carrier_common::WipedVector<std::uint64_t> by_row(selected_offsets.size());
         for (std::size_t slot = 0; slot < selected_offsets.size(); ++slot) {
             const std::uint32_t offset = selected_offsets[slot];
-            const auto row = static_cast<std::size_t>(offset / row_coeff_stride);
+            const std::uint32_t row = blocks_wide_divisor.divide(offset >> 6U);
             const auto within_row = static_cast<std::uint32_t>(offset - row * row_coeff_stride);
             by_row[row_cursor[row]++] =
                 (static_cast<std::uint64_t>(within_row) << 32U) | static_cast<std::uint64_t>(slot);
@@ -797,6 +950,138 @@ Bytes writeProgressiveCoefficientsReleasing(
     jpeg_finish_decompress(&state->source);
     // libjpeg is done: nothing can longjmp past here, and the state's
     // destructor releases the codecs.
+    return state->takeOutput();
+}
+
+Bytes writeProgressiveFromPlanesReleasing(
+    const ImageInfo& info,
+    std::vector<std::int16_t>&& luminance_coefficients,
+    PreparedChromaPlanes&& chroma) {
+    if (!chroma.valid || info.components != 3 || !info.is_ycbcr || luminance_coefficients.empty()) {
+        fail("Internal luminance coefficient-count mismatch.");
+    }
+    validateDimensions(info);
+    throwIfSignalCancellationRequested();
+
+    const auto expectedPlaneSize = [](const ComponentFrameSpec& spec) -> std::size_t {
+        if (spec.h_samp_factor <= 0 || spec.v_samp_factor <= 0 ||
+            spec.quant_tbl_no < 0 || spec.quant_tbl_no >= NUM_QUANT_TBLS) {
+            fail("Internal luminance coefficient-count mismatch.");
+        }
+        const std::uint64_t count =
+            static_cast<std::uint64_t>(spec.width_in_blocks) * spec.height_in_blocks * DCTSIZE2;
+        if (count > std::numeric_limits<std::size_t>::max()) {
+            fail("JPEG coefficient array is too large.");
+        }
+        return static_cast<std::size_t>(count);
+    };
+    if (luminance_coefficients.size() != expectedPlaneSize(chroma.components[0]) ||
+        chroma.cb.size() != expectedPlaneSize(chroma.components[1]) ||
+        chroma.cr.size() != expectedPlaneSize(chroma.components[2])) {
+        fail("Internal luminance coefficient-count mismatch.");
+    }
+
+    struct OwnedPlanes {
+        std::vector<std::int16_t> y;
+        PreparedChromaPlanes chroma;
+    };
+    auto owned = std::make_unique<OwnedPlanes>(OwnedPlanes{
+        .y = std::move(luminance_coefficients),
+        .chroma = std::move(chroma),
+    });
+    auto error = std::make_unique<jpeg_codec::ErrorManager>();
+    auto state = std::make_unique<jpeg_codec::CodecState>();
+    jpeg_codec::install(*error);
+    if (setjmp(error->jump) != 0) {
+        jpeg_codec::throwAfterLongjmp(*error, *state, "JPEG coefficient-write error: ");
+    }
+
+    state->openDestination(*error);
+    jpeg_compress_struct& dst = state->destination;
+    dst.image_width = static_cast<JDIMENSION>(info.width);
+    dst.image_height = static_cast<JDIMENSION>(info.height);
+    dst.input_components = 3;
+    dst.in_color_space = JCS_YCbCr;
+    jpeg_set_defaults(&dst);
+    jpeg_set_colorspace(&dst, JCS_YCbCr);
+    dst.data_precision = owned->chroma.data_precision;
+    dst.CCIR601_sampling = owned->chroma.ccir601_sampling ? TRUE : FALSE;
+
+#if JPEG_LIB_VERSION >= 70
+    // Coefficient input bypasses jpeg_start_compress() and we have no source
+    // decompressor for jpeg_copy_critical_parameters(). IJG needs these fields
+    // initialized explicitly for the ordinary, unscaled 8x8 coefficient planes.
+    dst.jpeg_width = dst.image_width;
+    dst.jpeg_height = dst.image_height;
+    dst.min_DCT_h_scaled_size = DCTSIZE;
+    dst.min_DCT_v_scaled_size = DCTSIZE;
+#endif
+
+    for (int slot = 0; slot < NUM_QUANT_TBLS && slot < static_cast<int>(owned->chroma.quant_tables.size()); ++slot) {
+        if (owned->chroma.has_quant_table[static_cast<std::size_t>(slot)]) {
+            if (dst.quant_tbl_ptrs[slot] == nullptr) {
+                dst.quant_tbl_ptrs[slot] = jpeg_alloc_quant_table(reinterpret_cast<j_common_ptr>(&dst));
+            }
+            std::ranges::copy(
+                owned->chroma.quant_tables[static_cast<std::size_t>(slot)],
+                dst.quant_tbl_ptrs[slot]->quantval);
+            dst.quant_tbl_ptrs[slot]->sent_table = FALSE;
+        } else {
+            dst.quant_tbl_ptrs[slot] = nullptr;
+        }
+    }
+
+    std::array<jvirt_barray_ptr, 3> arrays{};
+    for (std::size_t c = 0; c < 3; ++c) {
+        const ComponentFrameSpec& spec = owned->chroma.components[c];
+        jpeg_component_info& comp = dst.comp_info[c];
+        comp.component_id = spec.component_id;
+        comp.h_samp_factor = spec.h_samp_factor;
+        comp.v_samp_factor = spec.v_samp_factor;
+        comp.quant_tbl_no = spec.quant_tbl_no;
+        const auto h_samp = static_cast<JDIMENSION>(spec.h_samp_factor);
+        const auto v_samp = static_cast<JDIMENSION>(spec.v_samp_factor);
+        const JDIMENSION width_padded =
+            ((static_cast<JDIMENSION>(spec.width_in_blocks) + h_samp - 1U) / h_samp) * h_samp;
+        const JDIMENSION height_padded =
+            ((static_cast<JDIMENSION>(spec.height_in_blocks) + v_samp - 1U) / v_samp) * v_samp;
+        arrays[c] = (*dst.mem->request_virt_barray)(
+            reinterpret_cast<j_common_ptr>(&dst),
+            JPOOL_IMAGE,
+            TRUE,
+            width_padded,
+            height_padded,
+            v_samp);
+    }
+
+    dst.optimize_coding = TRUE;
+    configureStandardJfif(dst);
+    jpeg_simple_progression(&dst);
+    jpeg_write_coefficients(&dst, arrays.data());
+
+    const auto writePlane = [&](std::size_t c, std::vector<std::int16_t>& plane) {
+        const ComponentFrameSpec& spec = owned->chroma.components[c];
+        const auto blocks_wide = static_cast<JDIMENSION>(spec.width_in_blocks);
+        const auto blocks_high = static_cast<JDIMENSION>(spec.height_in_blocks);
+        for (JDIMENSION block_row = 0; block_row < blocks_high; ++block_row) {
+            throwIfSignalCancellationRequested();
+            JBLOCKARRAY row = (*dst.mem->access_virt_barray)(
+                reinterpret_cast<j_common_ptr>(&dst),
+                arrays[c], block_row, 1, TRUE);
+            const std::size_t row_base =
+                static_cast<std::size_t>(block_row) * blocks_wide * DCTSIZE2;
+            std::memcpy(
+                row[0],
+                plane.data() + row_base,
+                static_cast<std::size_t>(blocks_wide) * DCTSIZE2 * sizeof(std::int16_t));
+        }
+        std::vector<std::int16_t>{}.swap(plane);
+    };
+    writePlane(0, owned->y);
+    writePlane(1, owned->chroma.cb);
+    writePlane(2, owned->chroma.cr);
+
+    jpeg_finish_compress(&dst);
     return state->takeOutput();
 }
 
