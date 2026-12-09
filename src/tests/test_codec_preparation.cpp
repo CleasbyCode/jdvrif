@@ -72,6 +72,38 @@ void rejects(Work work) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc > 1 && std::string_view(argv[1]) == "--coefficient-writer") {
+            for (int layout : {1, 2, 3}) {
+                for (int quality : {75, 97, 100}) {
+                    for (bool progressive : {false, true}) {
+                        const auto input = makeJpeg(layout, quality, progressive);
+                        const auto input_info = twitter_steg_internal::inspectJpeg(input);
+                        // Exercise the fresh-compressor coefficient path directly,
+                        // including odd dimensions that require padded MCU blocks.
+                        namespace codec = twitter_steg_internal;
+                        codec::PreparedChromaPlanes chroma;
+                        auto coefficients = codec::readCoefficients(input, false, &chroma);
+                        const auto expected_y = coefficients.luminance;
+                        const auto expected_cb = chroma.cb;
+                        const auto expected_cr = chroma.cr;
+                        const auto rewritten = codec::writeProgressiveFromPlanesReleasing(
+                            input_info, std::move(coefficients.luminance), std::move(chroma));
+                        codec::PreparedChromaPlanes actual_chroma;
+                        const auto actual = codec::readCoefficients(rewritten, false, &actual_chroma);
+                        const auto rewritten_info = codec::inspectJpeg(rewritten);
+                        require(rewritten_info.width == input_info.width &&
+                                    rewritten_info.height == input_info.height &&
+                                    rewritten_info.progressive,
+                                "coefficient writer changed dimensions or progression");
+                        require(actual.luminance == expected_y && actual_chroma.cb == expected_cb &&
+                                    actual_chroma.cr == expected_cr,
+                                "coefficient writer changed coefficient planes");
+                    }
+                }
+            }
+            std::cout << "Coefficient plane round trips passed (18 cases).\n";
+            return 0;
+        }
         const bool reference = argc > 1 && std::string_view(argv[1]) == "--reference";
         for (int layout : {0, 1, 2, 3}) {
             for (int quality : {75, 97, 100}) {

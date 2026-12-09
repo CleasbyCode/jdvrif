@@ -14,4 +14,4 @@ fi
     "$ROOT/twitter_steg.cpp" "$ROOT/twitter_jpeg_codec.cpp" \
     "$ROOT/twitter_juniward.cpp" "$ROOT/twitter_stc.cpp" "$ROOT/signal_utils.cpp" \
     -ljpeg -lsodium -o "$WORK/test_codec_preparation"
-"$WORK/test_codec_preparation"
+"$WORK/test_codec_preparation" "$@"
