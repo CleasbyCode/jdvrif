@@ -11,9 +11,7 @@ The program encrypts your file and its name with **XChaCha20-Poly1305** (libsodi
 
 Default mode limits the finished JPEG to **2 GiB**. Other modes and hosting services have smaller limits.
 
-The [web edition](https://cleasbycode.co.uk/jdvrif/app/) runs separately from the CLI. The documented upload limit is 20 MiB. Check the hosted service for its current limit.
-
-An experimental ***Rust*** port [***jdvrif-rs***](https://github.com/CleasbyCode/jdvrif-rs) is also available for those interested in that language. It is format-compatible: either build can recover the other's images.
+The [web edition](https://cleasbycode.co.uk/jdvrif/app/) runs separately from the CLI. The documented upload limit is 20 MiB. 
 
 ***jdvrif*** partly derives from the ***[technique implemented](https://www.vice.com/en/article/bj4wxm/tiny-picture-twitter-complete-works-of-shakespeare-steganography)*** by security researcher ***[David Buchanan](https://www.da.vidbuchanan.co.uk/)***.
 
