@@ -168,7 +168,7 @@ The input cover may be up to 8 MiB. The prepared cover must fit within 4 MiB. JP
 | PostImage and ImgBB | Finished size ≤ 32 MiB |
 | ImgPile | Finished size ≤ 100 MiB |
 | Flickr | Finished size ≤ 200 MiB |
-| Bluesky | Finished size ≤ 2,000,000 bytes (1.9 MiB). The helper (create_bsky_post.py) also checks dimensions and pixel count. You must always use the helper script to post images to Bluesky.|
+| Bluesky | Finished size ≤ 2,000,000 bytes (1.9 MiB). The helper (*create_bsky_post.py*) also checks dimensions and pixel count. You must always use the helper script to post images to Bluesky.|
 
 An ICC segment includes the profile and framing. For example, the default template leaves up to **9,393 encrypted bytes** under the X-Twitter segment limit, or **9,351 stored bytes** with a 20-byte filename and one frame. A retained source profile can change that budget.
 
