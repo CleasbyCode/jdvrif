@@ -162,13 +162,13 @@ The input cover may be up to 8 MiB. The prepared cover must fit within 4 MiB. JP
 | Destination | Checks used by the CLI for default mode |
 | --- | --- |
 | X-Twitter | Progressive JPEG, finished size ≤ 5 MiB and first ICC segment ≤ 10,240 bytes |
-| Tumblr | First ICC segment ≤ 65,534 bytes |
-| Mastodon | Finished size ≤ 16 MiB and at most 100 ICC segments |
+| Tumblr | Finished size ≤ 5 MiB and first ICC segment ≤ 65,534 bytes |
+| Mastodon | Finished size ≤ 16 MiB and at most 100 ICC segments (6 MiB) |
 | Pixelfed | Finished size ≤ 15 MiB |
 | PostImage and ImgBB | Finished size ≤ 32 MiB |
 | ImgPile | Finished size ≤ 100 MiB |
 | Flickr | Finished size ≤ 200 MiB |
-| Bluesky | Finished size ≤ 2,000,000 bytes. The helper also checks dimensions and pixel count. |
+| Bluesky | Finished size ≤ 2,000,000 bytes (1.9 MiB). The helper (create_bsky_post.py) also checks dimensions and pixel count. |
 
 An ICC segment includes the profile and framing. For example, the default template leaves up to **9,393 encrypted bytes** under the X-Twitter segment limit, or **9,351 stored bytes** with a 20-byte filename and one frame. A retained source profile can change that budget.
 
@@ -248,7 +248,7 @@ $ source .venv/bin/activate
 $ python -m pip install -r bsky/requirements.txt
 $ read -rp 'JPEG path: ' image
 
-$ export ATP_AUTH_HANDLE='you.bsky.social'
+$ export ATP_AUTH_HANDLE='your.bsky.social'
 $ read -rsp 'Bluesky app password: ' ATP_AUTH_PASSWORD && printf '\n' && export ATP_AUTH_PASSWORD
 
 $ python3 bsky/create_bsky_post.py "Steg image test" \
