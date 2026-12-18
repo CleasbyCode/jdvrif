@@ -161,7 +161,7 @@ The input cover may be up to 8 MiB. The prepared cover must fit within 4 MiB. JP
 
 | Destination | Checks used by the CLI for default mode |
 | --- | --- |
-| X-Twitter | Progressive JPEG, finished size ≤ 5 MiB and first ICC segment ≤ 10,240 bytes |
+| X-Twitter | Progressive JPEG, finished size (output image) ≤ 5 MiB and first ICC segment ≤ 10,240 bytes |
 | Tumblr | Finished size ≤ 5 MiB and first ICC segment ≤ 65,534 bytes |
 | Mastodon | Finished size ≤ 16 MiB and at most 100 ICC segments (6 MiB) |
 | Pixelfed | Finished size ≤ 15 MiB |
