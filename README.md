@@ -248,7 +248,7 @@ $ source .venv/bin/activate
 $ python -m pip install -r bsky/requirements.txt
 $ read -rp 'JPEG path: ' image
 
-$ export ATP_AUTH_HANDLE='your.bsky.social'
+$ export ATP_AUTH_HANDLE='your-handle.bsky.social'
 $ read -rsp 'Bluesky app password: ' ATP_AUTH_PASSWORD && printf '\n' && export ATP_AUTH_PASSWORD
 
 $ python3 bsky/create_bsky_post.py "Steg image test" \
