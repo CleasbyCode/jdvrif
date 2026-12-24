@@ -25,7 +25,7 @@ Choose a mode according to how the recipient will obtain the JPEG. If you can se
 | `-r` | Luminance DCT coefficients using [QIM](https://ieeexplore.ieee.org/document/923725) | Reddit recompression tests and eligible Mastodon images |
 | `-x` | DCT coefficients using [J-UNIWARD](https://doi.org/10.1186/1687-417X-2014-1) and [syndrome-trellis coding](https://doi.org/10.1109/TIFS.2011.2134094) | X-Twitter when the default ICC budget is too small |
 
-**All three modes** can use the [Bluesky original-image workflow](#posting-and-downloading-bluesky-images) within the helper's limits. See [Compatible Platforms](#compatible-platforms) for the checks made by the CLI.
+**Output images created by any conceal mode** can be posted to [Bluesky platform](#posting-and-downloading-bluesky-images) as long as they are within the posting script's size limits. See [Compatible Platforms](#compatible-platforms) for the checks made by the CLI.
 
 For `-r` the program prepares a baseline Q75 4:2:0 carrier, reusing suitable JPEG data when possible. Larger dimensions provide more blocks. Image content and the effects of recompression determine how much of that theoretical capacity is usable.
 
