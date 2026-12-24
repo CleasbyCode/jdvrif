@@ -13,6 +13,8 @@ Default mode limits the finished JPEG to **2 GiB**. Other modes and hosting serv
 
 The [web edition](https://cleasbycode.co.uk/jdvrif/app/) runs separately from the CLI. The documented upload limit is 20 MiB. 
 
+An experimental ***Rust*** port [***jdvrif-rs***](https://github.com/CleasbyCode/jdvrif-rs) is also available for those interested in that language. It is format-compatible: either build can recover the other's images.
+
 ***jdvrif*** partly derives from the ***[technique implemented](https://www.vice.com/en/article/bj4wxm/tiny-picture-twitter-complete-works-of-shakespeare-steganography)*** by security researcher ***[David Buchanan](https://www.da.vidbuchanan.co.uk/)***.
 
 ## How jdvrif conceals data
