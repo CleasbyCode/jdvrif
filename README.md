@@ -3,7 +3,7 @@
 ***jdvrif*** is a steganography command-line tool for concealing and extracting any file type via a **JPG** image.
 
 ![Demo Image](https://github.com/CleasbyCode/jdvrif/blob/main/demo_image/jrif_93931d187.jpg)  
-***Demo Image:*** *"Ancient Secrets"* - ***Credit -*** [*@ultra_arcane*](https://x.com/ultra_arcane) ***| KEY: CxXx-SZ6w-Ay2K-wwFF-rhZ6-Q7Kn***
+***Demo Image:*** *"Ancient Secrets"* - ***Credit:*** [*@ultra_arcane*](https://x.com/ultra_arcane) ***| KEY: CxXx-SZ6w-Ay2K-wwFF-rhZ6-Q7Kn***
 
 The program encrypts your file and its name with **XChaCha20-Poly1305** (libsodium secretstream). Argon2id derives the 256-bit encryption key from a random **128-bit recovery KEY**. Compression is automatic and depends on the mode and the file contents. The C++ build uses libdeflate and zlib.
 
