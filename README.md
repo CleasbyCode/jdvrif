@@ -54,10 +54,9 @@ $ g++ --version   # confirm the reported version is 14 or newer
 $ git clone https://github.com/CleasbyCode/jdvrif.git
 $ cd jdvrif/src
 
-$ chmod +x compile_jdvrif.sh
-$ ./compile_jdvrif.sh
+$ bash ./compile_jdvrif.sh
 
-$ sudo cp jdvrif /usr/local/bin
+$ sudo cp jdvrif /usr//bin
 ```
 
 If your distribution ships GCC 14 as a versioned package, install `g++-14` and build with `CXX=g++-14 ./compile_jdvrif.sh`.
@@ -87,7 +86,7 @@ Usage: jdvrif conceal [-r|-x] <cover_image> <secret_file>
        jdvrif --info
 ```
 
-Run `jdvrif --info` for the full built-in guide to modes, platform options and size limits.
+Run `$ jdvrif --info` for the full built-in guide to modes, platform options and size limits.
 
 ### Conceal and recover a file
 
