@@ -45,17 +45,17 @@ Both DCT modes carry far less data than the default mode, so use ***capsize*** t
 
 Install Git, CMake 3.20+, `flock` from util-linux, Ninja (preferred) or Make, libsodium, libjpeg-turbo (both APIs), zlib and libdeflate.
 
-```console
-$ sudo apt update
-$ sudo apt install git g++ cmake ninja-build util-linux libsodium-dev libturbojpeg0-dev libjpeg-dev zlib1g-dev libdeflate-dev
+```sh
+sudo apt update
+sudo apt install git g++ cmake ninja-build util-linux libsodium-dev libturbojpeg0-dev libjpeg-dev zlib1g-dev libdeflate-dev
 
-$ g++ --version   # confirm the reported version is 14 or newer
+g++ --version   # confirm the reported version is 14 or newer
 
-$ git clone https://github.com/CleasbyCode/jdvrif.git
-$ cd jdvrif/src
+git clone https://github.com/CleasbyCode/jdvrif.git
+cd jdvrif/src
 
-$ bash ./compile_jdvrif.sh
-$ sudo cp jdvrif /usr//bin
+bash ./compile_jdvrif.sh
+sudo cp jdvrif /usr//bin
 ```
 
 If your distribution ships GCC 14 as a versioned package, install `g++-14` and build with `CXX=g++-14 ./compile_jdvrif.sh`.
@@ -76,7 +76,7 @@ In default mode those files are compressed in independent 1 MiB slices, so recov
 
 ## Usage
 
-```console
+```text
 $ jdvrif
 
 Usage: jdvrif conceal [-r|-x] <cover_image> <secret_file>
@@ -85,13 +85,13 @@ Usage: jdvrif conceal [-r|-x] <cover_image> <secret_file>
        jdvrif --info
 ```
 
-Run `$ jdvrif --info` for the full built-in guide to modes, platform options and size limits.
+Run `jdvrif --info` for the full built-in guide to modes, platform options and size limits.
 
 ### Conceal and recover a file
 
 This Bash example uses a local JPEG named `cover.jpg`. The excerpts below come from a run with the C++ project's `tests/testdata/covers/cover_default.jpg` copied to that name. Use a fresh directory. Use the filename and KEY printed by your own run.
 
-```console
+```text
 $ printf 'This is a sample line.\n%.0s' {1..256} > message.txt
 $ jdvrif conceal cover.jpg message.txt
 Compressing data file...
@@ -191,7 +191,7 @@ https://github.com/user-attachments/assets/fc454d42-0240-4864-b44b-ce5ef7cfd94c
 
 Here is an excerpt using the same `cover.jpg` as in the [worked example](#conceal-and-recover-a-file).
 
-```console
+```text
 $ jdvrif capsize -r cover.jpg
 
 Reddit capacity check for conceal -r mode only.
@@ -212,8 +212,8 @@ Use the **recommended stored payload** for planning. In this example the conserv
 
 For Reddit, prepare the QIM carrier with `-r`.
 
-```console
-$ jdvrif conceal -r my_image.jpg hidden.doc
+```sh
+jdvrif conceal -r my_image.jpg hidden.doc
 ```
 
 For recovery, open the full-size Reddit image before saving it. Avoid thumbnails and test the downloaded file. The same JPEG may also qualify for Mastodon or the Bluesky original-image workflow.
@@ -222,8 +222,8 @@ https://github.com/user-attachments/assets/ead3c34c-dd9a-4018-9ea3-0746fbdfdb8b
 
 For X-Twitter, use `-x` to embed data in coefficients when the default ICC budget is too small.
 
-```console
-$ jdvrif conceal -x my_image.jpg hidden.doc
+```sh
+jdvrif conceal -x my_image.jpg hidden.doc
 ```
 
 Open the full-size X-Twitter image before downloading it and check recovery. You can also share an eligible `-x` image using the Bluesky original-image workflow.
@@ -232,29 +232,29 @@ Open the full-size X-Twitter image before downloading it and check recovery. You
 
 Use an eligible JPEG from **any mode**. Run the commands from the C++ repository’s `src/` directory in Bash.
 
-```console
-$ jdvrif conceal my_image.jpg hidden.doc
+```sh
+jdvrif conceal my_image.jpg hidden.doc
 ```
 
 Use [create_bsky_post.py](src/bsky/create_bsky_post.py) to upload the original bytes. Other clients may process the file before upload. The helper links to the [original blob](https://atproto.com/specs/blob) on the account’s Personal Data Server (PDS). A processed preview may have lost metadata or changed coefficients.
 
 Install Python 3.11+ with pip and venv (on Debian-based systems, `sudo apt install python3 python3-pip python3-venv curl`). The optional receipt command uses curl and Python 3 to verify the original. Create an [app password](https://bsky.app/settings/app-passwords). When prompted for the JPEG path, enter the filename printed by your own `conceal` command.
 
-```console
-$ python3 -m venv .venv
-$ source .venv/bin/activate
-$ python -m pip install -r bsky/requirements.txt
-$ read -rp 'JPEG path: ' image
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r bsky/requirements.txt
+read -rp 'JPEG path: ' image
 
-$ export ATP_AUTH_HANDLE='your-handle.bsky.social'
-$ read -rsp 'Bluesky app password: ' ATP_AUTH_PASSWORD && printf '\n' && export ATP_AUTH_PASSWORD
+export ATP_AUTH_HANDLE='your-handle.bsky.social'
+read -rsp 'Bluesky app password: ' ATP_AUTH_PASSWORD && printf '\n' && export ATP_AUTH_PASSWORD
 
-$ python3 bsky/create_bsky_post.py "Steg image test" \
+python3 bsky/create_bsky_post.py "Steg image test" \
     --image "$image" \
     --alt-text "Description of the image" \
     --original-link-in-post
 
-$ unset ATP_AUTH_PASSWORD
+unset ATP_AUTH_PASSWORD
 ```
 
 With `--original-link-in-post`, the script preserves any non-empty post text, adds a blank line when text is present, and appends:
@@ -283,7 +283,6 @@ Important: Use the following URL to download the image from Bluesky (This link w
 Alternative download option using curl:
 
 <complete curl and Python 3 verification pipeline from your receipt>
-
 ```
 
 The helper offers this command only when it can verify a public HTTPS destination. Copy the complete pipeline from your own receipt. It pins a checked address, refuses redirects and verifies the image against its CID before writing a new file. The generated filename uses eight random digits and a validated extension (`.jpg`, `.png`, `.webp` or `.gif`). The helper never runs curl or includes its instructions in the post.
@@ -296,8 +295,8 @@ The printed post CID identifies the post record, **not the image**. Use the comp
 
 The helper checks the advertised PDS endpoint and falls back to the configured upload service. For recovery, run the verified download command from the receipt, then substitute the resulting filename below. A browser download from the plain link skips the command's address and digest checks.
 
-```console
-$ jdvrif recover image_69128425.jpg
+```sh
+jdvrif recover image_69128425.jpg
 ```
 
 No Bluesky login is required for the public download. If the browser saves the file under its CID **without an extension**, current `jdvrif recover` accepts that filename directly; there is no need to rename it. Enter the recovery KEY from the original conceal operation when prompted.
@@ -424,18 +423,18 @@ Both variables accept positive whole numbers. Unset or empty values leave the bu
 
 Run the following commands from `src/` after building. Most suites live in the repository’s top-level `tests/`. A few smaller ones live in `src/tests/`. Use Bash and Python 3 with Pillow, the build dependencies and the tools required by the individual scripts. The regression suite builds release and sanitizer tests before exercising the CLI.
 
-```console
-$ bash ../tests/run_review_regression_tests.sh --bin ./jdvrif
-$ bash ../tests/run_golden_tests.sh --bin ./jdvrif            # recover pre-built images with known KEYs
-$ bash ../tests/run_roundtrip_tests.sh --bin ./jdvrif         # fresh conceal/recover round-trips
-$ bash ../tests/run_security_smoke.sh --bin ./jdvrif          # negative-path and boundary checks
-$ bash ../tests/run_reddit_tests.sh --bin ./jdvrif            # -r QIM carrier
-$ bash ../tests/run_twitter_tests.sh --bin ./jdvrif           # -x J-UNIWARD/STC carrier
-$ bash ../tests/run_io_security_tests.sh --bin ./jdvrif       # input-size bounds, KEY entry signal/job-control handling
-$ bash ../tests/run_output_interrupt_tests.sh --bin ./jdvrif  # interrupted fsync/stdout around output commit and KEY delivery
-$ bash ../tests/run_build_hardening_tests.sh --bin ./jdvrif   # template generation, release hardening flags and binary checks (--bin optional; defaults to ./jdvrif)
-$ bash ../tests/run_jpeg_safety_tests.sh                      # JPEG parser/decoder safety (builds its own test binary)
-$ bash ../tests/run_bsky_tests.sh                             # Bluesky posting helper
+```sh
+bash ../tests/run_review_regression_tests.sh --bin ./jdvrif
+bash ../tests/run_golden_tests.sh --bin ./jdvrif            # recover pre-built images with known KEYs
+bash ../tests/run_roundtrip_tests.sh --bin ./jdvrif         # fresh conceal/recover round-trips
+bash ../tests/run_security_smoke.sh --bin ./jdvrif          # negative-path and boundary checks
+bash ../tests/run_reddit_tests.sh --bin ./jdvrif            # -r QIM carrier
+bash ../tests/run_twitter_tests.sh --bin ./jdvrif           # -x J-UNIWARD/STC carrier
+bash ../tests/run_io_security_tests.sh --bin ./jdvrif       # input-size bounds, KEY entry signal/job-control handling
+bash ../tests/run_output_interrupt_tests.sh --bin ./jdvrif  # interrupted fsync/stdout around output commit and KEY delivery
+bash ../tests/run_build_hardening_tests.sh --bin ./jdvrif   # template generation, release hardening flags and binary checks (--bin optional; defaults to ./jdvrif)
+bash ../tests/run_jpeg_safety_tests.sh                      # JPEG parser/decoder safety (builds its own test binary)
+bash ../tests/run_bsky_tests.sh                             # Bluesky posting helper
 ```
 
 Seven more scripts in `../tests/` build and run their own C++ unit and regression tests, and need no arguments: `run_carrier_thread_tests.sh`, `run_codec_preparation_tests.sh`, `run_deflate_thread_tests.sh`, `run_filename_safety_tests.sh`, `run_sliced_inflate_tests.sh`, `run_signal_thread_tests.sh` and `run_worker_team_tests.sh`.
