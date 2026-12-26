@@ -55,7 +55,6 @@ $ git clone https://github.com/CleasbyCode/jdvrif.git
 $ cd jdvrif/src
 
 $ bash ./compile_jdvrif.sh
-
 $ sudo cp jdvrif /usr//bin
 ```
 
