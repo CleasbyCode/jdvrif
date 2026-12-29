@@ -55,7 +55,7 @@ git clone https://github.com/CleasbyCode/jdvrif.git
 cd jdvrif/src
 
 bash ./compile_jdvrif.sh
-sudo cp jdvrif /usr//bin
+sudo cp jdvrif /usr/bin
 ```
 
 If your distribution ships GCC 14 as a versioned package, install `g++-14` and build with `CXX=g++-14 ./compile_jdvrif.sh`.
