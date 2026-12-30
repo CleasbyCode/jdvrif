@@ -1,0 +1,3 @@
+case_id	cover_rel	payload_rel	golden_rel	key	min_icc_segments
+default_single	testdata/covers/cover_default.jpg	testdata/payloads/payload_text.txt	golden/default_single/embedded.jpg	LtPY-qfze-Y6tc-5nn1-p33Y-hjmd	0
+default_multiseg	testdata/covers/cover_default.jpg	testdata/payloads/payload_multi.bin	golden/default_multiseg/embedded.jpg	NXtV-oS2h-U9Cy-QzfR-nuv5-ZHhh	2
