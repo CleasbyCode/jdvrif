@@ -249,9 +249,9 @@ read -rp 'JPEG path: ' image
 export ATP_AUTH_HANDLE='your-handle.bsky.social'
 read -rsp 'Bluesky app password: ' ATP_AUTH_PASSWORD && printf '\n' && export ATP_AUTH_PASSWORD
 
-python3 bsky/create_bsky_post.py "Steg image test" \
+python3 bsky/create_bsky_post.py "Your post body text here..." \
     --image "$image" \
-    --alt-text "Description of the image" \
+    --alt-text "Description of the image here..." \
     --original-link-in-post
 
 unset ATP_AUTH_PASSWORD
