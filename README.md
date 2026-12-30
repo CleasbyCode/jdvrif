@@ -41,7 +41,7 @@ Both DCT modes carry far less data than the default mode, so use ***capsize*** t
 
 ## Requirements & Compilation (Linux)
 
-**64-bit Linux only.** The build requires C++23 with GCC 14+ or Clang 18+ and libstdc++ 14+. The checks in `src/common.h` enforce these minimum versions. The code uses `std::print`, `std::out_ptr` and `std::ranges::fold_left`.
+**64-bit Linux only.** The build requires C++23 with GCC 14+ or Clang 18+ and libstdc++ 14+. The checks in `src/common.h` enforce these minimum versions. The code uses `std::expected`, `std::out_ptr` and `std::ranges::fold_left`.
 
 Install Git, CMake 3.20+, `flock` from util-linux, Ninja (preferred) or Make, libsodium, libjpeg-turbo (both APIs), zlib and libdeflate.
 
