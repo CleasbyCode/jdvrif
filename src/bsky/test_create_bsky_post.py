@@ -4589,6 +4589,34 @@ def test_original_image_curl_commands_use_detected_formats():
 
 
 @_offline_blob_dns()
+def test_bluesky_image_curl_follows_one_https_redirect():
+    import shlex
+    data = b"original image bytes"
+    cid = _raw_blob_cid(data)
+    image = {"mimeType": "image/png", "ref": {"$link": cid}}
+    post = {"embed": {"$type": "app.bsky.embed.images", "images": [{"image": image}]}}
+    for host in ("hydnum.us-west.host.bsky.network", "bsky.social"):
+        url = f"https://{host}/xrpc/com.atproto.sync.getBlob?did=did:plc:test&cid={cid}"
+        command, = _original_image_curl_commands(post, [url])
+        parts = shlex.split(command)
+        curl, verifier = parts[:parts.index("|")], parts[parts.index("|") + 1:]
+        _check_equal(curl[:2], ["curl", "--disable"])
+        _check_equal(curl[-1], url)
+        _check("--location" in curl)
+        for flag, value in (("--max-redirs", "1"), ("--proto-redir", "=https"), ("--proto", "=https"),
+                            ("--resolve", f"{host}:443:93.184.216.34"), ("--max-filesize", str(MAX_IMAGE_SIZE_BYTES))):
+            _check_equal(curl[curl.index(flag) + 1], value)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / verifier[-1]
+            for body, error in ((b"", b"No image data"), (b"x" * (MAX_IMAGE_SIZE_BYTES + 1), b"too large"),
+                                (b"wrong", b"CID mismatch")):
+                result = subprocess.run(verifier, cwd=tmp, input=body, capture_output=True)
+                _check(result.returncode != 0 and error in result.stderr and not path.exists())
+            subprocess.run(verifier, cwd=tmp, input=data, capture_output=True, check=True)
+            _check_equal(path.read_bytes(), data)
+
+
+@_offline_blob_dns()
 def test_original_image_download_links_after_publication():
     did = "did:plc:me"
     session = {"accessJwt": "access", "did": did, "didDoc": {

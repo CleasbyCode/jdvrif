@@ -2618,17 +2618,23 @@ def _original_image_curl_commands(post: Dict, image_urls: List[str]) -> List[str
     if (target := _blob_download_target(f"{first.scheme}://{first.netloc}")) is None:
         return [""] * len(image_urls)
     origin, address = target
-    host = urlparse(origin).hostname
+    host = urlparse(origin).hostname or ""
     exts = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
     curl = [
         "curl", "--disable", "--globoff", "--fail", "--proto", "=https", "--noproxy", "*", "--max-time", "60",
         "--max-filesize", str(MAX_IMAGE_SIZE_BYTES),
         *(["--resolve", f"{host}:443:{_bracketed_host(address, None)}"] if host != address else []),
     ]
+    # Bluesky can return a 307 to its storage provider. The IP pin covers only
+    # the initial host, so keep redirects disabled for third-party servers.
+    if host == "bsky.social" or host.endswith(".host.bsky.network"):
+        curl.extend(["--location", "--max-redirs", "1", "--proto-redir", "=https"])
     verifier = (
         f"import hashlib,sys; data=sys.stdin.buffer.read({MAX_IMAGE_SIZE_BYTES + 1}); "
-        f"0<len(data)<={MAX_IMAGE_SIZE_BYTES} and hashlib.sha256(data).hexdigest()==sys.argv[1] "
-        "or sys.exit('Download failed or CID mismatch'); f=open(sys.argv[2],'xb'); f.write(data); f.close()"
+        'data or sys.exit("No image data received"); '
+        f'len(data)<={MAX_IMAGE_SIZE_BYTES} or sys.exit("Image too large"); '
+        'hashlib.sha256(data).hexdigest()==sys.argv[1] or sys.exit("Image CID mismatch"); '
+        'f=open(sys.argv[2],"xb"); f.write(data); f.close()'
     )
     commands, used = [], set()
     for item, url in zip(_image_embed_items(post) or [], image_urls, strict=True):

@@ -1002,10 +1002,14 @@ can reveal internal configuration and may be unreachable to readers.
 The helper does not test retrieval of the blob.
 
 For a verified public HTTPS origin on port 443, the receipt includes a
-pipeline that pins a checked IP address, disables curl configuration and
-proxies, and does not follow redirects. [curl `--fail`](https://curl.se/docs/manpage.html#-f)
-handles HTTP errors of 400 and above. A 3xx body can still reach the Python
-stage. The verifier reads up to 2,000,001 bytes, accepts only 1 to 2,000,000
+pipeline that pins the initial IP address and disables curl configuration
+and proxies. Bluesky may return HTTP 307 to direct curl to image storage.
+For `bsky.social` and hosts under `host.bsky.network`, curl follows at most
+one HTTPS redirect and resolves the storage host separately. Redirects
+stay disabled for other origins. [curl `--fail`](https://curl.se/docs/manpage.html#-f)
+handles HTTP errors of 400 and above. The Python verifier distinguishes
+empty downloads, oversized responses and CID mismatches.
+It reads up to 2,000,001 bytes, accepts only 1 to 2,000,000
 bytes and checks the SHA-256 digest against the blob CID. Only then does
 it open a new file in exclusive creation mode. An existing path is refused.
 

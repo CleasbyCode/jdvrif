@@ -201,10 +201,13 @@ URL serves the blob. A private or local address can be unusable for readers
 and can disclose internal hostnames if you publish the link.
 
 For a verified public HTTPS origin on port 443, the receipt offers a shell
-pipeline. curl connects to a checked address with configuration files and
-proxies disabled. It does not follow redirects. The Python 3 stage accepts
-1 to 2,000,000 bytes and compares the SHA-256 digest with the blob CID
-before creating a new file. It refuses to overwrite an existing path.
+pipeline. curl pins the initial IP address and disables configuration files
+and proxies. For `bsky.social` and hosts under `host.bsky.network`, it can
+follow one HTTPS redirect to fetch the image from storage. curl resolves
+the storage host separately. Redirects stay disabled for other origins.
+The Python 3 stage accepts 1 to 2,000,000 bytes and compares the SHA-256
+digest with the blob CID before creating a new file. It refuses to
+overwrite an existing path.
 
 Use the whole pipeline. A stale address can cause it to fail. Opening the
 plain URL in a browser does not pin the address or verify the digest.
